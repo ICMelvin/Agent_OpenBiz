@@ -1,9 +1,13 @@
 .env
 .env.*
-!.env.example
+.env.example
 .self/
 node_modules/
 **/node_modules/
 dist/
 coverage/
+data/
+*.sqlite
+*.sqlite3
 .DS_Store
+.gitignore

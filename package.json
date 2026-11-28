@@ -7,10 +7,19 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "corepack pnpm -r --if-present test",
-    "typecheck": "corepack pnpm -r --if-present typecheck"
+    "test": "corepack pnpm -r --if-present build && corepack pnpm -r --if-present test",
+    "typecheck": "corepack pnpm -r --if-present build && corepack pnpm -r --if-present typecheck",
+    "lint": "eslint . --max-warnings=0"
   },
   "devDependencies": {
-    "@selfxyz/agent-sdk": "0.3.1"
+    "@eslint/js": "^9.39.0",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.15.30",
+    "eslint": "^9.39.0",
+    "globals": "^16.4.0",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.53.0",
+    "vitest": "^3.2.4"
   }
 }

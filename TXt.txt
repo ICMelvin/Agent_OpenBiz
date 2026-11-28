@@ -1,0 +1,43 @@
+Read plan.md and AGENT_PROMPT.md first. Do M1 and M2, then stop.
+
+RULES
+- No git commands. I handle git.
+- Never print private keys or API keys. Read them from .env only.
+- Do not guess APIs, method names, headers or addresses. Read the docs first and use exactly what they say:
+  Self Agent ID service-operator and SDK docs (docs.self.xyz), https://x402.celo.org/skill.md, https://docs.celo.org/build/agents/x402.md.
+- Zero mainnet transactions unless NETWORK=mainnet AND I have said "send" after you showed me the contract, function, arguments and estimated gas.
+
+NETWORK SWITCH
+All network-specific values live in ONE config file driven by a NETWORK env var (sepolia | mainnet), default sepolia. Nothing hardcoded elsewhere.
+Config values: chain ID, RPC, explorer, x402 facilitator URL, x402 network ID, payment token address, Self Agent ID network, ERC-8004 registry addresses.
+- sepolia: chain 11142220, RPC https://forno.celo-sepolia.celo-testnet.org, facilitator https://api.x402.sepolia.celo.org, network eip155:11142220, USDC 0x01C5C0122039549AD1493B8220cABEdD739BC44E
+- mainnet: chain 42220, RPC https://forno.celo.org, facilitator https://api.x402.celo.org, network eip155:42220, USDC 0xcebA9300f2b948710d2653dD7B07f33A8B32118C
+Payment token is USDC on both networks (6 decimals) for the x402 fee and for payouts. Verify each against the facilitator's /supported endpoint before coding.
+Write docs/mainnet-checklist.md listing exactly what to change and verify before going to mainnet.
+
+M1: packages/gateway
+1. SelfAgentVerifier middleware over the RAW request body. Policy: verified + fresh proof = full limits, verified + stale proof = reduced limits, unverified or bad signature = 403 BEFORE any payment or work.
+2. Limits keyed to the human nullifier (not the agent key), implemented by us. Check how the verifier's own sybil limit behaves and configure it so it does NOT block two agents from the same human. A second agent of the same human shares the cap and gets 429.
+3. x402 seller using the Celo facilitator. Order: Self check, then 402 challenge, then verify payment, then work, then settle. The X402_API_KEY goes only to the facilitator, server-side. PayTo address from env.
+4. ONE sendTagged() wallet client that adds ATTRIBUTION_TAG from .env to every transaction we send. If the tag is missing, stop and ask me. Add a verifyTx helper that confirms the tag is in calldata.
+5. Tests (vitest) with fixtures: unverified -> 403 with no payment taken, verified -> 200, stale -> reduced limits, same human twice -> 429.
+6. x402 testing: I have test CELO and test USDC on Celo Sepolia, so test x402 for real against https://api.x402.sepolia.celo.org. Use fixtures only for the Self gate (policy and limit unit tests). Report real settlement tx hashes from the Sepolia explorer as evidence. Do not mock the facilitator.
+
+M2: apps/desk
+1. POST /v1/reports (gated + x402 fee), GET /v1/reports/:id, GET /v1/stats (public).
+2. SQLite ledger: every stage, decision, timestamp and tx hash.
+3. Manager agent: LLM routing with a zod schema and a deterministic fallback.
+4. Triage: reject malformed reports, dedupe by normalized hash.
+5. Validate all input with zod, add body-size and rate limits.
+
+Run typecheck, lint and tests. Run a secret scan on the working tree.
+
+REPORT after M1 and after M2:
+1. What was built (3 lines)
+2. Evidence: test output and commands
+3. Deviations from plan.md and why
+4. Risks or blockers
+5. Files changed + a suggested commit message
+6. What you need from me
+
+Stop after M2 and wait for me.

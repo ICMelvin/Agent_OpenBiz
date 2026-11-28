@@ -2,5 +2,28 @@
   "name": "@bountygate/gateway",
   "version": "0.1.0",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@celo/attribution-tags": "0.7.0",
+    "@selfxyz/agent-sdk": "0.3.1",
+    "@x402/core": "2.32.0",
+    "@x402/evm": "2.32.0",
+    "@x402/hono": "2.32.0",
+    "hono": "4.13.7",
+    "viem": "^2.37.5",
+    "zod": "^4.1.12"
+  }
 }
