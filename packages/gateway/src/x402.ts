@@ -7,13 +7,18 @@ import { getNetworkConfig } from "./config.js";
 
 export function createX402SellerMiddleware() {
   const config = getNetworkConfig();
-  const apiKey = process.env.X402_API_KEY;
-  const payToAddress = process.env.PAY_TO_ADDRESS;
+  const apiKey = process.env.X402_API_KEY?.trim();
+  const payToAddress = process.env.PAY_TO_ADDRESS?.trim();
 
-  if (!apiKey) throw new Error("X402_API_KEY is required in .env.");
-  if (!payToAddress) throw new Error("PAY_TO_ADDRESS is required in .env.");
+  if (!apiKey) throw new Error("X402_API_KEY is empty or not set.");
+  if (!payToAddress) throw new Error("PAY_TO_ADDRESS is empty or not set.");
 
-  const payTo = getAddress(payToAddress);
+  let payTo: `0x${string}`;
+  try {
+    payTo = getAddress(payToAddress);
+  } catch {
+    throw new Error("PAY_TO_ADDRESS is not a valid EVM address.");
+  }
   const price = process.env.REPORT_FEE_USDC?.trim() || "0.01";
   const amount = parseUnits(price, config.paymentToken.decimals);
   if (amount <= 0n) throw new Error("REPORT_FEE_USDC must be greater than zero.");
@@ -53,7 +58,8 @@ export function createX402SellerMiddleware() {
 }
 
 export function readX402Settlement(response: Response) {
-  const header = response.headers.get("x-payment-response");
+  const header =
+    response.headers.get("payment-response") ?? response.headers.get("x-payment-response");
   return header ? decodePaymentResponseHeader(header) : null;
 }
 

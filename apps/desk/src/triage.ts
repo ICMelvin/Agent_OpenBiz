@@ -9,6 +9,7 @@ export const ReportSchema = z
     title: z.string().trim().min(8).max(160),
     description: z.string().trim().min(20).max(10_000),
     proofOfConcept: z.string().trim().max(16_000).optional(),
+    pocTest: z.string().trim().min(1).max(16_000).optional(),
   })
   .strict();
 
@@ -26,6 +27,7 @@ export function normalizedReportHash(report: ReportPayload): string {
     title: normalizeText(report.title),
     description: normalizeText(report.description),
     proofOfConcept: report.proofOfConcept?.trim() ?? "",
+    pocTest: report.pocTest?.trim() ?? "",
   };
   return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
 }

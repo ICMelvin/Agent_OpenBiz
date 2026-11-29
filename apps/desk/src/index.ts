@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./load-root-env.js";
 import { serve } from "@hono/node-server";
 import { createDeskApp } from "./app.js";
 

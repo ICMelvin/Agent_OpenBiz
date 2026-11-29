@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "targetId": "vault-demo",
+  "allowedContractAddresses": {
+    "VaultDemo": "ephemeral deployment on an isolated local EVM only"
+  },
+  "sourceFiles": {
+    "foundry.toml": "3a049543601fcae0a59f8b4af979c9b0a14b8d0241f8dc6a81adddc0ffa3e32e",
+    "src/VaultDemo.sol": "17a5c72a728e3dc3ea1e849829d08ad82a118be52d603ad69f7a116226ebf5b0",
+    "test/TestBase.sol": "5619f29f6e8efa002ed44e9e1e273a7c99137c4c000b162f8f820f9c515fee8d"
+  },
+  "allowedImports": [
+    "../src/VaultDemo.sol",
+    "../test/TestBase.sol"
+  ],
+  "submittedTestPath": "pocs/SubmittedPoC.t.sol",
+  "dockerImage": "bountygate/foundry-sandbox:v1.8.6-solc0.8.38",
+  "sandbox": {
+    "network": "none",
+    "nonRootUid": 65532,
+    "readOnlyRootFilesystem": true,
+    "cpuLimit": 1,
+    "memoryLimit": "256m",
+    "pidsLimit": 64,
+    "timeoutMs": 30000,
+    "foundryFfi": false,
+    "foundryFsPermissions": []
+  }
+}

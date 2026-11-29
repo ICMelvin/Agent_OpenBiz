@@ -16,6 +16,7 @@ import {
 import { z } from "zod";
 import { SqliteLedger } from "./database.js";
 import { routeReport } from "./manager.js";
+import { runPocTest } from "./poc-runner.js";
 import { normalizedReportHash, ReportSchema } from "./triage.js";
 
 const routeIdSchema = z.string().uuid();
@@ -198,6 +199,8 @@ export function createDeskApp(options: DeskAppOptions = {}) {
         title: report.title,
         description: report.description,
         proofOfConcept: report.proofOfConcept ?? null,
+        pocTest: report.pocTest ?? null,
+        pocResult: null,
         agentAddress: identity.address,
         agentId: identity.agentId.toString(),
         nullifier: identity.nullifier.toString(),
@@ -235,11 +238,51 @@ export function createDeskApp(options: DeskAppOptions = {}) {
         },
       });
 
+      let pocResult: Awaited<ReturnType<typeof runPocTest>> | undefined;
+      if (route.decision.specialist === "poc_checker") {
+        if (report.pocTest) {
+          pocResult = await runPocTest(report.targetId, report.pocTest);
+          ledger.setReportPocResult(result.reportId, pocResult.status);
+          ledger.recordEvent({
+            reportId: result.reportId,
+            stage: "poc_checker",
+            decision: pocResult.status,
+            details: {
+              detail: pocResult.detail,
+              durationMs: pocResult.durationMs,
+              ...(pocResult.rejectionReason
+                ? { rejectionReason: pocResult.rejectionReason }
+                : {}),
+            },
+          });
+          if (pocResult.status === "unavailable") {
+            return context.json({ error: "The PoC sandbox is unavailable." }, 503);
+          }
+        } else {
+          ledger.recordEvent({
+            reportId: result.reportId,
+            stage: "poc_checker",
+            decision: "no_test_submitted",
+          });
+        }
+      }
+
       return context.json(
         {
           id: result.reportId,
           status: "queued",
           nextSpecialist: route.decision.specialist,
+          ...(pocResult
+            ? {
+                pocResult: {
+                  status: pocResult.status,
+                  detail: pocResult.detail,
+                  ...(pocResult.rejectionReason
+                    ? { rejectionReason: pocResult.rejectionReason }
+                    : {}),
+                },
+              }
+            : {}),
         },
         202,
       );
@@ -268,6 +311,7 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       title: report.title,
       description: report.description,
       proofOfConcept: report.proofOfConcept,
+      pocResult: report.pocResult,
       status: report.status,
       createdAt: report.createdAt,
       txHash: report.txHash,

@@ -146,7 +146,8 @@ export function humanQuota(
       await next();
       const paymentSettled =
         policy.isPaymentSettled?.(context.res) ??
-        context.res.headers.has("x-payment-response");
+        (context.res.headers.has("payment-response") ||
+          context.res.headers.has("x-payment-response"));
       const reportId = context.get("reportId");
       if (paymentSettled) {
         await store.commit(requestId);

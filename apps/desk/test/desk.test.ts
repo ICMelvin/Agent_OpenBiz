@@ -55,6 +55,8 @@ describe("desk report triage", () => {
       title: report.title,
       description: report.description,
       proofOfConcept: null,
+      pocTest: null,
+      pocResult: null,
       agentAddress: "0x0000000000000000000000000000000000000002",
       agentId: "234",
       nullifier: "7",
@@ -73,8 +75,10 @@ describe("desk report triage", () => {
       stage: "triage",
       decision: "accepted",
     });
+    ledger.setReportPocResult(record.id, "passed");
 
     expect(ledger.getReport(record.id)?.status).toBe("queued");
+    expect(ledger.getReport(record.id)?.pocResult).toBe("passed");
     expect(ledger.stats()).toMatchObject({ verifiedAgentsSeen: 1, reports: 1, payouts: 0 });
   });
 

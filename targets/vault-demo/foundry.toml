@@ -1,0 +1,12 @@
+[profile.default]
+src = "src"
+test = "pocs"
+out = "/tmp/out"
+cache_path = "/tmp/cache"
+broadcast = "/tmp/broadcast"
+solc = "/usr/local/bin/solc"
+ffi = false
+fs_permissions = []
+auto_detect_remappings = false
+libs = []
+remappings = []

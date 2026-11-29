@@ -1,16 +1,16 @@
-import "dotenv/config";
+import "../src/load-root-env.js";
 import { serve } from "@hono/node-server";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
-import { decodePaymentResponseHeader } from "@x402/core/http";
 import { Hono } from "hono";
-import { isHex, getAddress, parseUnits } from "viem";
+import { isHex, getAddress, parseUnits, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import {
   createX402SellerMiddleware,
   getNetworkConfig,
   humanQuota,
   InMemoryHumanQuotaStore,
+  readX402Settlement,
   selfAgentGate,
   type SelfVerifier,
 } from "@bountygate/gateway";
@@ -22,10 +22,15 @@ if (config.name !== "sepolia") {
   throw new Error("The live x402 test refuses to run unless NETWORK selects Celo Sepolia.");
 }
 
-const buyerKey = process.env.HUNTER_TESTNET_PRIVATE_KEY;
-if (!buyerKey || !isHex(buyerKey) || buyerKey.length !== 66) {
-  throw new Error("HUNTER_TESTNET_PRIVATE_KEY must be set to a valid testnet key in .env.");
+function requiredPrivateKey(name: string): Hex {
+  const buyerKey = process.env[name]?.trim();
+  if (!buyerKey) throw new Error(`${name} is empty or not set.`);
+  if (!buyerKey.startsWith("0x")) throw new Error(`${name} has no 0x prefix.`);
+  if (buyerKey.length !== 66) throw new Error(`${name} has the wrong length; expected 66 characters.`);
+  if (!isHex(buyerKey)) throw new Error(`${name} contains non-hex characters.`);
+  return buyerKey;
 }
+const buyerKey = requiredPrivateKey("HUNTER_TESTNET_PRIVATE_KEY");
 
 const fee = process.env.REPORT_FEE_USDC?.trim() || "0.01";
 const atomicFee = parseUnits(fee, config.paymentToken.decimals).toString();
@@ -91,11 +96,10 @@ try {
     body: JSON.stringify({ test: "live Sepolia x402 settlement" }),
   });
 
-  const encodedSettlement = response.headers.get("x-payment-response");
-  if (!response.ok || !encodedSettlement) {
+  const settlement = readX402Settlement(response);
+  if (!response.ok || !settlement) {
     throw new Error(`Sepolia x402 request failed with HTTP ${response.status}.`);
   }
-  const settlement = decodePaymentResponseHeader(encodedSettlement);
   if (!settlement.success) {
     throw new Error("The Sepolia facilitator did not settle the payment.");
   }

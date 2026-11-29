@@ -8,6 +8,7 @@
     "start": "tsx src/index.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "build:poc-sandbox": "node scripts/build-poc-sandbox.mjs",
     "test:x402:sepolia": "tsx scripts/test-x402-sepolia.ts"
   },
   "dependencies": {

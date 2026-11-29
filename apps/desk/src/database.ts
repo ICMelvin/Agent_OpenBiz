@@ -12,6 +12,8 @@ export interface NewReportRecord {
   title: string;
   description: string;
   proofOfConcept: string | null;
+  pocTest: string | null;
+  pocResult: "passed" | "failed" | "rejected" | "timed_out" | "unavailable" | null;
   agentAddress: string;
   agentId: string;
   nullifier: string;
@@ -53,6 +55,8 @@ export class SqliteLedger implements HumanQuotaStore {
         title TEXT NOT NULL,
         description TEXT NOT NULL,
         proof_of_concept TEXT,
+        poc_test TEXT,
+        poc_result TEXT,
         agent_address TEXT NOT NULL,
         agent_id TEXT NOT NULL,
         nullifier TEXT NOT NULL,
@@ -84,6 +88,19 @@ export class SqliteLedger implements HumanQuotaStore {
         expires_at INTEGER NOT NULL
       );
     `);
+
+    const reportColumns = new Set(
+      this.database
+        .prepare<[], { name: string }>("PRAGMA table_info(reports)")
+        .all()
+        .map((column) => column.name),
+    );
+    if (!reportColumns.has("poc_test")) {
+      this.database.exec("ALTER TABLE reports ADD COLUMN poc_test TEXT");
+    }
+    if (!reportColumns.has("poc_result")) {
+      this.database.exec("ALTER TABLE reports ADD COLUMN poc_result TEXT");
+    }
   }
 
   recordEvent(event: LedgerEvent): void {
@@ -109,11 +126,13 @@ export class SqliteLedger implements HumanQuotaStore {
         .prepare(
           `INSERT INTO reports
             (id, normalized_hash, target_id, contract_address, title, description,
-             category, proof_of_concept, agent_address, agent_id, nullifier, freshness,
+             category, proof_of_concept, poc_test, poc_result,
+             agent_address, agent_id, nullifier, freshness,
              status, created_at, tx_hash)
            VALUES
             (@id, @normalizedHash, @targetId, @contractAddress, @title, @description,
-             @category, @proofOfConcept, @agentAddress, @agentId, @nullifier, @freshness,
+             @category, @proofOfConcept, @pocTest, @pocResult,
+             @agentAddress, @agentId, @nullifier, @freshness,
              'queued', @createdAt, NULL)
            ON CONFLICT(normalized_hash) DO NOTHING`,
         )
@@ -140,6 +159,16 @@ export class SqliteLedger implements HumanQuotaStore {
     if (result.changes !== 1) throw new Error(`Report ${reportId} was not found for payment.`);
   }
 
+  setReportPocResult(
+    reportId: string,
+    result: "passed" | "failed" | "rejected" | "timed_out" | "unavailable",
+  ): void {
+    const update = this.database
+      .prepare("UPDATE reports SET poc_result = ? WHERE id = ?")
+      .run(result, reportId);
+    if (update.changes !== 1) throw new Error(`Report ${reportId} was not found for its PoC result.`);
+  }
+
   markReportPaymentFailed(reportId: string | undefined, details: Record<string, unknown>): void {
     if (reportId) {
       this.database
@@ -159,7 +188,8 @@ export class SqliteLedger implements HumanQuotaStore {
       .prepare<[string], ReportRecord>(
         `SELECT id, normalized_hash AS normalizedHash, target_id AS targetId,
                 contract_address AS contractAddress, category, title, description,
-                proof_of_concept AS proofOfConcept, agent_address AS agentAddress,
+                proof_of_concept AS proofOfConcept, poc_test AS pocTest,
+                poc_result AS pocResult, agent_address AS agentAddress,
                 agent_id AS agentId, nullifier, freshness, status,
                 created_at AS createdAt, tx_hash AS txHash
          FROM reports WHERE id = ?`,

@@ -25,6 +25,14 @@ call fails, it logs and uses deterministic routing to the PoC specialist.
 If configured, the LLM receives only the validated vulnerability category, not
 the report description or PoC.
 
+The `poc_checker` route accepts one Foundry test source for the pinned
+`vault-demo` target. It rejects out-of-scope imports and dangerous cheatcodes
+before execution, then runs the test in the pinned, networkless Docker image.
+Only the target's hashed source files and the submitted test are mounted
+read-only; temporary writes are confined to `/tmp`. The runner applies
+non-root, CPU, memory, process-count, output, and wall-clock limits and records
+the PoC result in the report and event ledger.
+
 Outgoing wallet transactions must pass through `TaggedWallet.sendTagged()`.
 The hosted Celo x402 facilitator currently settles its own transactions without
 Schema 2 attribution tags, so those payment transactions remain untagged.
