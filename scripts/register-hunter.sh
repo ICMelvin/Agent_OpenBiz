@@ -4,17 +4,82 @@ set +x
 umask 077
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-SESSION_FILE="$ROOT_DIR/.self/session.json"
-EXPORT_LOG="$ROOT_DIR/.self/export.log"
+SLOT=""
+COMPLETE=0
+CONFIRM=0
+
+usage() {
+  printf 'Usage: %s --slot 1|2 [--complete] [--confirm]\n' "$0" >&2
+}
+
+while (($#)); do
+  case "$1" in
+    --slot)
+      if [[ $# -lt 2 || -n "$SLOT" ]]; then
+        usage
+        exit 2
+      fi
+      SLOT="$2"
+      shift 2
+      ;;
+    --complete)
+      COMPLETE=1
+      shift
+      ;;
+    --confirm)
+      CONFIRM=1
+      shift
+      ;;
+    *)
+      usage
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$SLOT" != "1" && "$SLOT" != "2" ]] || (( CONFIRM && ! COMPLETE )); then
+  usage
+  exit 2
+fi
+
+case "$SLOT" in
+  1) TARGET_VARIABLE="HUNTER_AGENT_PRIVATE_KEY" ;;
+  2) TARGET_VARIABLE="HUNTER_AGENT_2_PRIVATE_KEY" ;;
+esac
+
+SESSION_FILE="$ROOT_DIR/.self/session-slot${SLOT}.json"
+EXPORT_LOG="$ROOT_DIR/.self/export-slot${SLOT}.log"
+ENV_FILE="$ROOT_DIR/.env"
+
+if (( COMPLETE )); then
+  node - "$ENV_FILE" "$TARGET_VARIABLE" "$CONFIRM" <<'NODE'
+const fs = require("node:fs");
+const [envPath, variableName, confirmOverwrite] = process.argv.slice(2);
+const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
+const hasExistingValue = existing.split(/\r?\n/).some((line) => {
+  const prefix = `${variableName}=`;
+  if (!line.startsWith(prefix)) return false;
+  let value = line.slice(prefix.length).trim();
+  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+    value = value.slice(1, -1).trim();
+  }
+  return value.length > 0;
+});
+if (hasExistingValue && confirmOverwrite !== "1") {
+  console.error(`${variableName} already has a value; use --confirm to overwrite it. .env was not changed.`);
+  process.exitCode = 1;
+}
+NODE
+fi
 
 cd "$ROOT_DIR"
 export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT_DIR/apps/desk/src/load-root-env.mjs"
 mkdir -p "$ROOT_DIR/.self"
 chmod 700 "$ROOT_DIR/.self"
 
-if [[ "${1:-}" == "--complete" ]]; then
+if (( COMPLETE )); then
   if [[ ! -f "$SESSION_FILE" ]]; then
-    printf 'No registration session found at .self/session.json\n' >&2
+    printf 'No registration session found for slot %s\n' "$SLOT" >&2
     exit 1
   fi
 
@@ -28,7 +93,6 @@ if [[ "${1:-}" == "--complete" ]]; then
     --print-private-key 2>"$EXPORT_LOG" |
     node --input-type=commonjs -e '
 const fs = require("node:fs");
-const envPath = process.argv[1];
 let exportedKey = "";
 
 process.stdin.setEncoding("utf8");
@@ -36,6 +100,12 @@ process.stdin.on("data", (chunk) => {
   exportedKey += chunk;
 });
 process.stdin.on("end", () => {
+  const [envPath, variableName, confirmOverwrite] = process.argv.slice(1);
+  if (!/^HUNTER_AGENT(?:_2)?_PRIVATE_KEY$/.test(variableName)) {
+    console.error("Invalid hunter key slot; .env was not changed.");
+    process.exitCode = 1;
+    return;
+  }
   const [keyLine, ...metadataLines] = exportedKey.trimEnd().split(/\r?\n/);
   let metadata;
   try {
@@ -61,27 +131,36 @@ process.stdin.on("end", () => {
   const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
   const lines = existing
     .split(/\r?\n/)
-    .filter((line) => !line.startsWith("HUNTER_AGENT_PRIVATE_KEY="));
-  lines.push(`HUNTER_AGENT_PRIVATE_KEY=${key}`);
+    .filter((line) => !line.startsWith(`${variableName}=`));
+  const hasExistingValue = existing.split(/\r?\n/).some((line) => {
+    const prefix = `${variableName}=`;
+    if (!line.startsWith(prefix)) return false;
+    let value = line.slice(prefix.length).trim();
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+      value = value.slice(1, -1).trim();
+    }
+    return value.length > 0;
+  });
+  if (hasExistingValue && confirmOverwrite !== "1") {
+    console.error(`${variableName} already has a value; rerun with --confirm. .env was not changed.`);
+    process.exitCode = 1;
+    return;
+  }
+  lines.push(`${variableName}=${key}`);
   fs.writeFileSync(envPath, `${lines.filter(Boolean).join("\n")}\n`, { mode: 0o600 });
   fs.chmodSync(envPath, 0o600);
 });
-' "$ROOT_DIR/.env"; then
+' "$ENV_FILE" "$TARGET_VARIABLE" "$CONFIRM"; then
     rm -f -- "$EXPORT_LOG"
-    printf 'HUNTER_AGENT_PRIVATE_KEY saved in .env (value redacted).\n'
+    printf '%s saved in .env (value redacted).\n' "$TARGET_VARIABLE"
   else
     status=$?
     chmod 600 "$EXPORT_LOG"
-    printf 'Key export failed (exit %s); private diagnostic log retained at .self/export.log\n' "$status" >&2
+    printf 'Key export failed (exit %s); private diagnostic log retained at .self/export-slot%s.log\n' "$status" "$SLOT" >&2
     exit "$status"
   fi
 
   exit 0
-fi
-
-if [[ $# -ne 0 ]]; then
-  printf 'Usage: %s [--complete]\n' "$0" >&2
-  exit 2
 fi
 
 corepack pnpm exec self-agent register init \

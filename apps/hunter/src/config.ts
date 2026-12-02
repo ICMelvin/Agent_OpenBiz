@@ -1,6 +1,6 @@
 import { getNetworkConfig, type GatewayNetworkConfig } from "@bountygate/gateway";
 import { isHex, type Hex } from "viem";
-import { generatePrivateKey } from "viem/accounts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 export interface HunterCredentials {
   network: GatewayNetworkConfig;
@@ -12,17 +12,26 @@ export function generateDemoAgentKey(): Hex {
   return generatePrivateKey();
 }
 
+export function hunterAddressFromPrivateKey(privateKey: Hex): string {
+  return privateKeyToAccount(privateKey).address;
+}
+
 export function getSecondDemoAgentKey(
   network: "mainnet" | "sepolia",
   environment: Record<string, string | undefined> = process.env,
 ): Hex {
   if (network === "sepolia") return generateDemoAgentKey();
-  const candidate = environment.DEMO_SECOND_AGENT_PRIVATE_KEY?.trim();
+  const candidate = environment.HUNTER_AGENT_2_PRIVATE_KEY?.trim();
   if (!candidate) {
-    throw new Error("DEMO_SECOND_AGENT_PRIVATE_KEY is required for the mainnet second-agent scenario.");
+    throw new Error("HUNTER_AGENT_2_PRIVATE_KEY is required for the mainnet second-agent scenario.");
   }
   if (!isHex(candidate) || candidate.length !== 66) {
-    throw new Error("DEMO_SECOND_AGENT_PRIVATE_KEY must be a 32-byte hex private key.");
+    throw new Error("HUNTER_AGENT_2_PRIVATE_KEY must be a 32-byte hex private key.");
+  }
+  try {
+    privateKeyToAccount(candidate);
+  } catch {
+    throw new Error("HUNTER_AGENT_2_PRIVATE_KEY is not a valid secp256k1 private key.");
   }
   return candidate;
 }
@@ -44,6 +53,11 @@ export function getHunterCredentials(
   }
   if (!isHex(privateKey) || privateKey.length !== 66) {
     throw new Error(`${keyVariable} must be a 32-byte hex private key.`);
+  }
+  try {
+    privateKeyToAccount(privateKey);
+  } catch {
+    throw new Error(`${keyVariable} is not a valid secp256k1 private key.`);
   }
 
   return {

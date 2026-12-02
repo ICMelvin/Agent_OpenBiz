@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createWalletClient } from "viem";
 
 const mocks = vi.hoisted(() => ({
   events: [] as string[],
@@ -73,5 +74,19 @@ describe("TaggedWallet", () => {
     });
 
     expect(mocks.events).toEqual(["send", "receipt", "verify"]);
+  });
+
+  it("can explicitly target mainnet while NETWORK remains Sepolia", () => {
+    process.env.NETWORK = "sepolia";
+    process.env.ATTRIBUTION_TAG = "test-tag";
+    process.env.TEST_DESK_PRIVATE_KEY = `0x${"1".repeat(64)}`;
+
+    TaggedWallet.fromEnv("TEST_DESK_PRIVATE_KEY", "mainnet");
+
+    expect(createWalletClient).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chain: expect.objectContaining({ id: 42220 }),
+      }),
+    );
   });
 });

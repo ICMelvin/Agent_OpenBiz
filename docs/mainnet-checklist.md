@@ -1,84 +1,169 @@
-# Mainnet readiness checklist
+# Mainnet operator runbook
 
-Do not switch to mainnet until every item is verified. A mainnet transaction
-requires `NETWORK=mainnet` and explicit user approval after the contract,
-function, arguments, and estimated gas have been presented.
+This runbook is for the human operator. No command in the current coding task
+submits a transaction. Keep the repository `.env` value `NETWORK=sepolia`;
+commands that need mainnet use a process-local `NETWORK=mainnet` prefix and do
+not rewrite `.env`. Never display `.env` contents. To list only variable names:
 
-## M4 payout checks (Sepolia first)
+```sh
+grep -o '^[A-Z0-9_]*=' .env
+```
 
-- [ ] Keep `NETWORK=sepolia` during M4 validation; confirm the configured chain
-  ID and explorer are Celo Sepolia before any payout attempt.
-- [ ] Use `DESK_PRIVATE_KEY` for the desk wallet on either network; `NETWORK`
-  selects the chain. Do not configure or use `DESK_TESTNET_PRIVATE_KEY`.
-- [ ] Ensure every operational script loads the repository-root `.env` through
-  `load-root-env`, independent of its working directory. Missing-variable
-  diagnostics may name the variable and reason, never its value.
-- [ ] Keep the Self-bypassing dev payout helper isolated to Sepolia fixture
-  testing; never use it in the production report pipeline or on mainnet.
-- [ ] Confirm the report has a passing sandboxed PoC and a recorded severity.
-  Reports without a passing PoC must never create a transfer.
-- [ ] Confirm severity comes only from the separate nonce-bound output of the
-  hash-pinned trusted impact harness. Hunter-supplied category, impact,
-  amounts, or severity are informational only and cannot affect payout.
-- [ ] Confirm the report PoC cannot write to or forge the harness output
-  channel. Only exact hash-pinned seeded PoCs currently have trusted
-  measurement coverage; other passing PoCs are not payout-eligible.
-- [ ] Confirm the recipient is the `agentAddress` returned by successful Self
-  verification for that report. A report-body payout address is not a recipient.
-- [ ] Review the severity thresholds, USDC amounts, per-nullifier lifetime cap,
-  and global budget cap in `apps/desk/src/severity-config.ts`.
-- [ ] Confirm blocked cap decisions, duplicate attempts, and failed transactions
-  remain visible in the SQLite payout ledger.
-- [ ] Confirm the payout uses `TaggedWallet.sendTagged()` and the payout ledger
-  records `verifyTx` tag verification with the transaction hash.
-- [ ] Confirm CI starts Docker and builds the pinned PoC sandbox image with the
-  repository build script before sandbox-dependent tests. Do not skip tests
-  when the image or daemon is unavailable.
-- [ ] Check the amount, recipient, USDC token, and estimated gas before each
-  real testnet payout. Never use mainnet in this milestone.
-- [ ] Keep `DEMO_MOCK_SELF=1` restricted to local Sepolia demonstrations. The
-  demo must hard-fail if the mock is requested with `NETWORK=mainnet`.
-- [ ] In mainnet mode, confirm the hunter uses `HUNTER_AGENT_PRIVATE_KEY` and
-  the desk uses `DESK_PRIVATE_KEY`; no Sepolia key or mock verifier is allowed.
-- [ ] Review the hunter's x402 spend controls: one configured report fee,
-  Celo's selected network, and the configured USDC token only.
-- [ ] Confirm the public `/` page loads no third-party scripts, fonts, or
-  stylesheets and links to the configured network's explorer.
-- [ ] Confirm non-seeded PoCs remain ineligible for automatic payout until a
-  pinned trusted measurement harness exists and a human review approves it.
+The ERC-8004 registration command targets Celo Mainnet explicitly and requires
+`NETWORK=sepolia` to remain selected in the environment. It uses the official
+Celo Identity Registry `0x8004A169FB4a3325136EB29fA0ceB6D2e539a432`, calls
+`register(string agentURI)`, and extracts the agent ID from the matching
+`Registered(uint256,string,address)` event. Reference:
+https://docs.celo.org/build/agents/8004
 
-## Configuration changes
+## 1. Prepare configuration without exposing values
 
-- [ ] Set `NETWORK=mainnet` in the local, ignored `.env`.
-- [ ] Set `PAY_TO_ADDRESS` to the intended registered service payee and verify
-  the address independently.
-- [ ] Confirm `ATTRIBUTION_TAG` is present and valid. Do not send a transaction
-  if it is missing.
-- [ ] Reverify the existing mainnet mapping in `packages/gateway/src/config.ts`
-  against the official Celo and facilitator docs. If a value is outdated,
-  update it only there; do not duplicate network constants elsewhere.
-- [ ] Keep `DESK_PRIVATE_KEY`, mainnet signing keys, and the facilitator API key
-  only in `.env`.
-- [ ] Confirm the desk wallet has the intended token balance and a separately
-  verified gas balance. Do not fund it automatically.
-- [ ] Configure the production LLM key/model if LLM routing is intended;
-  otherwise confirm the deterministic fallback is acceptable.
+1. List names only; do not print or search `.env` values:
 
-## Verification before any transaction
+   ```sh
+   grep -o '^[A-Z0-9_]*=' .env
+   ```
 
-- [ ] Call the facilitator's `/supported` endpoint and confirm the configured
-  network, USDC address, six decimals, and EIP-3009 support.
-- [ ] Confirm the RPC reports the configured chain ID and the explorer links
-  resolve for that same chain.
-- [ ] Confirm the Self Agent ID service is set to its mainnet network and the
-  verifier still enforces the Self proof provider.
-- [ ] Confirm the reference ERC-8004 Identity and Reputation Registry addresses
-  against the current official Celo registry documentation.
-- [ ] Confirm the PayTo address is registered for the service and matches the
-  intended settlement destination.
-- [ ] Run typecheck, lint, all unit tests, secret scanning, and a dry-run against
-  the production configuration without broadcasting a transaction.
-- [ ] Present the exact contract, function, arguments, and estimated gas to the
-  user; do not broadcast until the user replies `send`.
-- [ ] After any approved transaction, verify its receipt and attribution tag,
-  then link the transaction on the configured mainnet explorer.
+2. Open `.env` in an editor and ensure `NETWORK=sepolia`. Set the public
+   `DESK_AGENT_URI` to the hosted desk registration JSON URL. Configure
+   `MAINNET_MAX_PAYOUT_USDC` and `MAINNET_TOTAL_BUDGET_USDC` to values you
+   explicitly approve. Ensure every `PAYOUT_*_USDC` reward is at or below
+   `MAINNET_MAX_PAYOUT_USDC`. The desk refuses mainnet startup if either
+   mainnet cap is unset, invalid, or the configured reward exceeds the
+   per-payout maximum.
+3. Register two mainnet hunter agents for the same human. Slot 1 uses
+   `HUNTER_AGENT_PRIVATE_KEY`; slot 2 uses `HUNTER_AGENT_2_PRIVATE_KEY`. The
+   second agent must be separately Self-verified for the same human. For each
+   slot, start registration, scan the QR code with the Self app, then complete
+   registration. The completion command writes the matching variable to `.env`
+   and never prints the key:
+
+   ```sh
+   ./scripts/register-hunter.sh --slot 1
+   ./scripts/register-hunter.sh --slot 1 --complete
+   ./scripts/register-hunter.sh --slot 2
+   ./scripts/register-hunter.sh --slot 2 --complete
+   ```
+
+   If the selected key variable already has a value, completion refuses to
+   overwrite it. To explicitly replace it, pass `--confirm`:
+
+   ```sh
+   ./scripts/register-hunter.sh --slot 1 --complete --confirm
+   ./scripts/register-hunter.sh --slot 2 --complete --confirm
+   ```
+
+   Configure the matching public addresses in `HUNTER_AGENT_ADDRESS` and
+   `DEMO_SECOND_AGENT_ADDRESS`. The demo checks both addresses against their
+   slot keys before proceeding.
+4. Rotate the desk signing key and registered PayTo address. This writes both
+   `DESK_PRIVATE_KEY` and `PAY_TO_ADDRESS`, refuses populated values unless
+   `--confirm` is present, and prints only the new address:
+
+   ```sh
+   NETWORK=sepolia corepack pnpm exec tsx scripts/rotate-desk-wallet.ts --confirm
+   ```
+
+   Keep the printed address private until you choose to publish it. The
+   rotation itself does not send a transaction.
+5. Re-list names only to confirm required assignments exist; never inspect
+   values with shell output:
+
+   ```sh
+   grep -o '^[A-Z0-9_]*=' .env
+   ```
+
+## 2. Validate locally
+
+Run these before any mainnet transaction:
+
+```sh
+corepack pnpm --filter @bountygate/desk build:poc-sandbox
+corepack pnpm typecheck
+corepack pnpm lint
+corepack pnpm test
+```
+
+## 3. Review the desk's ERC-8004 registration
+
+The dry run performs a read-only gas estimate and prints the chain, contract,
+function, arguments, and estimated gas. It requires the desk PayTo address to
+match the address derived from `DESK_PRIVATE_KEY`; no transaction is sent
+without `--send`.
+
+```sh
+NETWORK=sepolia corepack pnpm exec tsx scripts/register-erc8004.ts
+```
+
+Review the printed `agentURI`, target contract, function, arguments, and gas
+estimate. Confirm that the registration key is the intended desk owner: Celo's
+guide notes that the registering address owns the NFT and is initially
+published as its agent wallet.
+
+Only after you approve those exact details and confirm the wallet is funded for
+gas, send the tagged registration:
+
+```sh
+NETWORK=sepolia corepack pnpm exec tsx scripts/register-erc8004.ts --send
+```
+
+The script sends through `TaggedWallet.sendTagged()` with
+`ATTRIBUTION_TAG`, waits for the receipt, verifies the tag, and prints the
+transaction and the agent ID parsed from the matching `Registered` event.
+Update the hosted registration JSON at `DESK_AGENT_URI` with that ID and
+registry reference.
+
+## 4. Review the mainnet demo plan
+
+The demo's mainnet mode always uses the real Self verifier; requesting
+`DEMO_MOCK_SELF=1` on mainnet hard-fails. Without `--send`, it validates the
+configured hunter addresses and payout caps, then prints the expected fee and
+payout totals without making network requests or transactions.
+
+Keep the `.env` value `NETWORK=sepolia`; this override applies only to the
+command process:
+
+```sh
+DEMO_MOCK_SELF=0 NETWORK=mainnet corepack pnpm exec tsx scripts/demo.ts
+```
+
+Review the addresses, the one expected x402 fee, the expected high-severity
+payout, the per-payout hard maximum, and the total mainnet budget. The mainnet
+budget is also constrained by `PAYOUT_GLOBAL_BUDGET_CAP_USDC` when that value
+is lower. Actual payout remains subject to remaining ledger budget.
+
+## 5. Run the approved mainnet demo
+
+This command can submit a real mainnet x402 fee and a tagged USDC payout.
+Run it only after reviewing the dry-run plan, confirming the test agents are
+registered to the same human, verifying balances and caps, and explicitly
+approving the transaction amounts:
+
+```sh
+DEMO_MOCK_SELF=0 NETWORK=mainnet corepack pnpm exec tsx scripts/demo.ts --send
+```
+
+Expected scenarios: (a) an unverified key receives 403 before payment; (b) the
+verified hunter submits the pinned PoC and receives a tagged payout if it
+passes and remains within caps; (c) the same-human second agent receives 429
+before x402. The script prints transaction hashes, explorer links, and the
+stored attribution-tag verification result.
+
+To run the desk service separately on mainnet, still leave `.env` at Sepolia
+and apply a process-only override. Startup performs the same mandatory cap
+validation before opening the ledger or serving requests:
+
+```sh
+NETWORK=mainnet corepack pnpm --filter @bountygate/desk dev
+```
+
+## 6. Post-run checks
+
+- [ ] Check the registration and payout receipts and their attribution tags on
+  the Celo explorer.
+- [ ] Confirm the registered ID and URI in the hosted agent registration JSON.
+- [ ] Confirm payout totals, recipients, and remaining caps in the desk ledger
+  and public stats endpoint.
+- [ ] Keep `NETWORK=sepolia` in `.env`; do not store a mainnet override there.
+- [ ] Keep private keys and API credentials only in `.env`; do not paste them
+  into commands, logs, or reports.

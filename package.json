@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "corepack pnpm -r --if-present build && corepack pnpm -r --if-present test",
-    "typecheck": "corepack pnpm -r --if-present build && corepack pnpm -r --if-present typecheck",
+    "typecheck": "corepack pnpm -r --if-present build && corepack pnpm -r --if-present typecheck && corepack pnpm exec tsc -p tsconfig.scripts.json --noEmit",
     "lint": "eslint . --max-warnings=0",
     "demo": "corepack pnpm exec tsx scripts/demo.ts"
   },

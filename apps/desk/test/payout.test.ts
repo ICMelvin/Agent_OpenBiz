@@ -65,6 +65,49 @@ describe("tagged USDC payouts", () => {
     expect(getPayoutConfig({})).toEqual(config);
   });
 
+  it("requires explicit mainnet caps and rejects payout defaults above the hard maximum", () => {
+    expect(() => getPayoutConfig({ NETWORK: "mainnet" }, "mainnet")).toThrow(
+      "MAINNET_MAX_PAYOUT_USDC is required when NETWORK=mainnet.",
+    );
+    expect(() =>
+      getPayoutConfig(
+        {
+          NETWORK: "mainnet",
+          MAINNET_MAX_PAYOUT_USDC: "0.25",
+          MAINNET_TOTAL_BUDGET_USDC: "2.00",
+        },
+        "mainnet",
+      ),
+    ).toThrow("PAYOUT_HIGH_USDC exceeds MAINNET_MAX_PAYOUT_USDC.");
+    expect(() =>
+      getPayoutConfig(
+        {
+          NETWORK: "mainnet",
+          MAINNET_MAX_PAYOUT_USDC: "0.50",
+        },
+        "mainnet",
+      ),
+    ).toThrow("MAINNET_TOTAL_BUDGET_USDC is required when NETWORK=mainnet.");
+  });
+
+  it("clamps the global budget to the required mainnet total budget", () => {
+    expect(
+      getPayoutConfig(
+        {
+          NETWORK: "mainnet",
+          MAINNET_MAX_PAYOUT_USDC: "0.50",
+          MAINNET_TOTAL_BUDGET_USDC: "2.00",
+          PAYOUT_GLOBAL_BUDGET_CAP_USDC: "10.00",
+        },
+        "mainnet",
+      ),
+    ).toMatchObject({
+      maximumPerPayout: 500_000n,
+      mainnetTotalBudget: 2_000_000n,
+      globalBudgetCap: 2_000_000n,
+    });
+  });
+
   it("pays the Self-verified address and persists the tag verification result", async () => {
     const ledger = createLedger();
     addReport(ledger, "report-paid");
@@ -194,7 +237,7 @@ describe("tagged USDC payouts", () => {
 
   it.each([
     { tag: "", network: "sepolia", reason: "attribution_tag_missing" },
-    { tag: "test-attribution", network: "mainnet", reason: "network_must_be_sepolia" },
+    { tag: "test-attribution", network: "mainnet", reason: "mainnet_payout_caps_missing" },
   ])("blocks unsafe payout configuration ($reason)", async ({ tag, network, reason }) => {
     const ledger = createLedger();
     addReport(ledger, `report-${reason}`);
@@ -209,6 +252,55 @@ describe("tagged USDC payouts", () => {
     await expect(payout(`report-${reason}`, "low")).resolves.toMatchObject({
       status: "blocked",
       reason,
+    });
+    expect(wallet.sendTagged).not.toHaveBeenCalled();
+  });
+
+  it("uses mainnet token and chain when explicit safety caps allow payout", async () => {
+    const ledger = createLedger();
+    addReport(ledger, "report-mainnet-cap");
+    const wallet = walletMock();
+    const payout = createPayoutProcessor(ledger, {
+      tag: "test-attribution",
+      walletFactory: () => wallet,
+      config: {
+        ...config,
+        maximumPerPayout: 500_000n,
+        mainnetTotalBudget: 2_000_000n,
+      },
+      network: "mainnet",
+    });
+
+    await expect(payout("report-mainnet-cap", "high")).resolves.toMatchObject({
+      status: "paid",
+      amount: "0.5",
+    });
+    expect(wallet.sendTagged).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
+        chain: expect.objectContaining({ id: 42220 }),
+      }),
+    );
+  });
+
+  it("blocks any payout that exceeds an injected mainnet hard maximum", async () => {
+    const ledger = createLedger();
+    addReport(ledger, "report-over-hard-maximum");
+    const wallet = walletMock();
+    const payout = createPayoutProcessor(ledger, {
+      tag: "test-attribution",
+      walletFactory: () => wallet,
+      config: {
+        ...config,
+        maximumPerPayout: 250_000n,
+        mainnetTotalBudget: 2_000_000n,
+      },
+      network: "mainnet",
+    });
+
+    await expect(payout("report-over-hard-maximum", "high")).resolves.toMatchObject({
+      status: "blocked",
+      reason: "mainnet_maximum_per_payout_exceeded",
     });
     expect(wallet.sendTagged).not.toHaveBeenCalled();
   });

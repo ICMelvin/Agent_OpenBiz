@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createDeskApp } from "../src/app.js";
 import { SqliteLedger, type NewReportRecord } from "../src/database.js";
 import { routeReport } from "../src/manager.js";
 import { normalizedReportHash, ReportSchema } from "../src/triage.js";
@@ -137,5 +138,25 @@ describe("desk report triage", () => {
     expect(result.source).toBe("fallback");
     expect(result.fallbackCode).toBe("not_configured");
     expect(result.decision.specialist).toBe("poc_checker");
+  });
+
+  it("refuses to create the desk on mainnet unless explicit payout caps are configured", () => {
+    const keys = ["NETWORK", "MAINNET_MAX_PAYOUT_USDC", "MAINNET_TOTAL_BUDGET_USDC"] as const;
+    const original = new Map(keys.map((key) => [key, process.env[key]]));
+    try {
+      process.env.NETWORK = "mainnet";
+      delete process.env.MAINNET_MAX_PAYOUT_USDC;
+      delete process.env.MAINNET_TOTAL_BUDGET_USDC;
+
+      expect(() => createDeskApp()).toThrow(
+        "MAINNET_MAX_PAYOUT_USDC is required when NETWORK=mainnet.",
+      );
+    } finally {
+      for (const key of keys) {
+        const value = original.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });

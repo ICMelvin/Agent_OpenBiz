@@ -18,7 +18,7 @@ import { SqliteLedger } from "./database.js";
 import { routeReport } from "./manager.js";
 import { runPocTest } from "./poc-runner.js";
 import { createPayoutProcessor, type PayoutOutcome } from "./payout.js";
-import { formatUsdc } from "./payout-config.js";
+import { formatUsdc, getPayoutConfig } from "./payout-config.js";
 import { publicStatsPage } from "./public-page.js";
 import { scoreSeverity } from "./severity.js";
 import { normalizedReportHash, ReportSchema } from "./triage.js";
@@ -78,13 +78,16 @@ export interface DeskAppOptions {
 }
 
 export function createDeskApp(options: DeskAppOptions = {}) {
+  const config = getNetworkConfig();
+  const payoutConfig = getPayoutConfig(process.env, config.name);
   const ledger = options.ledger ?? new SqliteLedger();
   const verifier = options.verifier ?? createSelfAgentVerifier();
   const paymentMiddleware = options.paymentMiddleware ?? createX402SellerMiddleware();
-  const payout = options.payout ?? createPayoutProcessor(ledger);
+  const payout =
+    options.payout ??
+    createPayoutProcessor(ledger, { config: payoutConfig, network: config.name });
   const pocRunner = options.pocRunner ?? runPocTest;
   const reportRouter = options.reportRouter ?? routeReport;
-  const config = getNetworkConfig();
   const app = new Hono<SelfGateEnvironment>();
 
   app.use("*", async (context, next) => {

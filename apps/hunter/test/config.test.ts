@@ -41,9 +41,20 @@ describe("hunter credentials", () => {
   it("uses a configured sibling identity on mainnet and creates a test key on Sepolia", () => {
     expect(
       getSecondDemoAgentKey("mainnet", {
-        DEMO_SECOND_AGENT_PRIVATE_KEY: mainnetKey,
+        HUNTER_AGENT_2_PRIVATE_KEY: mainnetKey,
       }),
     ).toBe(mainnetKey);
     expect(getSecondDemoAgentKey("sepolia")).toMatch(/^0x[a-f0-9]{64}$/i);
+  });
+
+  it("requires the slot 2 key for the mainnet second-agent scenario", () => {
+    expect(() => getSecondDemoAgentKey("mainnet", {})).toThrow(
+      "HUNTER_AGENT_2_PRIVATE_KEY is required for the mainnet second-agent scenario.",
+    );
+    expect(() =>
+      getSecondDemoAgentKey("mainnet", {
+        DEMO_SECOND_AGENT_PRIVATE_KEY: mainnetKey,
+      }),
+    ).toThrow("HUNTER_AGENT_2_PRIVATE_KEY is required for the mainnet second-agent scenario.");
   });
 });

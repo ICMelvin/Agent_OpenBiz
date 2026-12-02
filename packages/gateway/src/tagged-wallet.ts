@@ -12,7 +12,11 @@ import {
   type WriteContractParameters,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { createNetworkChain, getNetworkConfig } from "./config.js";
+import {
+  createNetworkChain,
+  getNetworkConfig,
+  type NetworkName,
+} from "./config.js";
 
 function requiredTag(): string {
   const tag = process.env.ATTRIBUTION_TAG?.trim();
@@ -36,8 +40,12 @@ export class TaggedWallet {
   private readonly publicClient: ReturnType<typeof createPublicClient>;
   private readonly walletClient: ReturnType<typeof createWalletClient>;
 
-  private constructor(privateKey: `0x${string}`, tag: string) {
-    const config = getNetworkConfig();
+  private constructor(
+    privateKey: `0x${string}`,
+    tag: string,
+    networkName?: NetworkName,
+  ) {
+    const config = getNetworkConfig(networkName);
     const chain = createNetworkChain(config);
     const account = privateKeyToAccount(privateKey);
 
@@ -54,12 +62,15 @@ export class TaggedWallet {
     }).extend(withAttribution(tag));
   }
 
-  static fromEnv(keyName = "DESK_PRIVATE_KEY"): TaggedWallet {
+  static fromEnv(
+    keyName = "DESK_PRIVATE_KEY",
+    networkName?: NetworkName,
+  ): TaggedWallet {
     const privateKey = process.env[keyName];
     if (!privateKey || !isHex(privateKey) || privateKey.length !== 66) {
       throw new Error(`${keyName} must contain a valid 32-byte private key in .env.`);
     }
-    return new TaggedWallet(privateKey, requiredTag());
+    return new TaggedWallet(privateKey, requiredTag(), networkName);
   }
 
   async sendTagged<TAbi extends Abi, TFunctionName extends ContractFunctionName<TAbi>>(
@@ -105,8 +116,9 @@ export class TaggedWallet {
 
 export function createTaggedWalletFromEnv(
   keyName = "DESK_PRIVATE_KEY",
+  networkName?: NetworkName,
 ): TaggedWallet {
-  return TaggedWallet.fromEnv(keyName);
+  return TaggedWallet.fromEnv(keyName, networkName);
 }
 
 export function addressFromPrivateKey(privateKey: `0x${string}`): `0x${string}` {

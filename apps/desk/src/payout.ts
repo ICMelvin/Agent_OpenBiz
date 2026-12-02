@@ -41,8 +41,10 @@ export function createPayoutProcessor(
   ledger: SqliteLedger,
   options: PayoutProcessorOptions = {},
 ): (reportId: string, severity: Severity) => Promise<PayoutOutcome> {
-  const config = options.config ?? getPayoutConfig();
   const network = options.network ?? getNetworkConfig().name;
+  const selectedNetwork = getNetworkConfig(network);
+  const config =
+    options.config ?? getPayoutConfig(process.env, selectedNetwork.name);
   const tag = options.tag ?? process.env.ATTRIBUTION_TAG?.trim();
   const keyConfigured = Boolean(process.env.DESK_PRIVATE_KEY);
   const walletFactory =
@@ -50,8 +52,17 @@ export function createPayoutProcessor(
 
   return async (reportId, severity) => {
     let blockedReason: string | undefined;
-    if (network !== "sepolia") blockedReason = "network_must_be_sepolia";
-    else if (!tag) blockedReason = "attribution_tag_missing";
+    const maximumPerPayout = config.maximumPerPayout;
+    if (selectedNetwork.name === "mainnet" &&
+      (!maximumPerPayout || !config.mainnetTotalBudget)) {
+      blockedReason = "mainnet_payout_caps_missing";
+    } else if (
+      selectedNetwork.name === "mainnet" &&
+      maximumPerPayout !== undefined &&
+      config.amounts[severity] > maximumPerPayout
+    ) {
+      blockedReason = "mainnet_maximum_per_payout_exceeded";
+    } else if (!tag) blockedReason = "attribution_tag_missing";
     else if (!keyConfigured && !options.walletFactory) blockedReason = "desk_wallet_not_configured";
 
     const start = ledger.startPayout({
@@ -106,10 +117,10 @@ export function createPayoutProcessor(
       if (!tag) throw new Error("ATTRIBUTION_TAG is required before sending a payout.");
       const wallet = walletFactory();
       hash = await wallet.sendTagged({
-        address: getNetworkConfig().paymentToken.address,
+        address: selectedNetwork.paymentToken.address,
         abi: transferAbi,
         functionName: "transfer",
-        chain: createNetworkChain(),
+        chain: createNetworkChain(selectedNetwork),
         account: null,
         args: [
           getAddress(start.payout.recipient),
