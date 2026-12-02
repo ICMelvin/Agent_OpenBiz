@@ -30,21 +30,47 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install pinned Solidity compiler
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --user solc-select==1.0.4
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.local/bin:$PATH"
+          version="0.8.38"
+          artifact="solc-linux-amd64-v0.8.38+commit.1835d247"
+          url="https://binaries.soliditylang.org/linux-amd64/${artifact}"
+          # SHA-256 from the official Solidity linux-amd64/list.json manifest.
+          expected_sha256="65c3180a336eabb6bdc4bbd49cc405aeb233976964ae6c11fba2a6c8be8f3243"
+          compiler_dir="$HOME/.solc-select/artifacts/solc-${version}"
+          compiler_path="${compiler_dir}/solc-${version}"
+          download_path="${compiler_path}.download"
+          mkdir -p "$compiler_dir"
+          trap 'rm -f -- "$download_path"' EXIT
           for attempt in 1 2 3; do
-            if solc-select install 0.8.38; then
+            if curl --fail --location --silent --show-error \
+              --connect-timeout 20 --max-time 300 \
+              --output "$download_path" "$url" &&
+              printf '%s  %s\n' "$expected_sha256" "$download_path" |
+                sha256sum --check --status; then
+              chmod 775 "$download_path"
+              mv "$download_path" "$compiler_path"
               break
             fi
             if [ "$attempt" -eq 3 ]; then
-              echo "Failed to install pinned solc 0.8.38 after 3 attempts." >&2
+              echo "Failed to download and verify pinned solc ${version} after 3 attempts." >&2
               exit 1
             fi
-            sleep "$((attempt * 5))"
+            delay="$((attempt * 5))"
+            echo "Download or checksum verification failed; retrying in ${delay}s (attempt ${attempt}/3)." >&2
+            sleep "$delay"
           done
-          solc-select use 0.8.38
+          solc-select use "$version"
+          compiler_version="$(solc --version)"
+          printf '%s\n' "$compiler_version"
+          if [[ "$compiler_version" != *"Version: 0.8.38+commit.1835d247"* ]]; then
+            echo "Installed compiler does not match pinned solc ${version}." >&2
+            exit 1
+          fi
       - name: Build pinned PoC sandbox image
         run: |
           for attempt in 1 2 3; do

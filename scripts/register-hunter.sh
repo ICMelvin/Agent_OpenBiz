@@ -51,6 +51,10 @@ SESSION_FILE="$ROOT_DIR/.self/session-slot${SLOT}.json"
 EXPORT_LOG="$ROOT_DIR/.self/export-slot${SLOT}.log"
 ENV_FILE="$ROOT_DIR/.env"
 
+self_agent() {
+  npx --yes --package=@selfxyz/agent-sdk@0.3.1 self-agent "$@"
+}
+
 if (( COMPLETE )); then
   node - "$ENV_FILE" "$TARGET_VARIABLE" "$CONFIRM" <<'NODE'
 const fs = require("node:fs");
@@ -83,11 +87,11 @@ if (( COMPLETE )); then
     exit 1
   fi
 
-  corepack pnpm exec self-agent register wait \
+  self_agent register wait \
     --session "$SESSION_FILE" \
     --timeout-seconds 1800
 
-  if corepack pnpm exec self-agent register export \
+  if self_agent register export \
     --session "$SESSION_FILE" \
     --unsafe \
     --print-private-key 2>"$EXPORT_LOG" |
@@ -163,10 +167,10 @@ process.stdin.on("end", () => {
   exit 0
 fi
 
-corepack pnpm exec self-agent register init \
+self_agent register init \
   --mode wallet-free \
   --network mainnet \
   --out "$SESSION_FILE"
 chmod 600 "$SESSION_FILE"
-corepack pnpm exec self-agent register open --session "$SESSION_FILE"
+self_agent register open --session "$SESSION_FILE"
 printf '\nScan the QR code with the Self app. After scanning, tell the operator "scanned".\n'
