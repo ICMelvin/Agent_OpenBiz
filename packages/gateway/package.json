@@ -1,15 +1,46 @@
 {
   "name": "@bountygate/gateway",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
+  "description": "Self Agent ID, x402, human-quota, and tagged-wallet gateway for BountyGate",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ICMelvin/Agent_OpenBiz.git",
+    "directory": "packages/gateway"
+  },
+  "homepage": "https://github.com/ICMelvin/Agent_OpenBiz/tree/main/packages/gateway",
+  "bugs": {
+    "url": "https://github.com/ICMelvin/Agent_OpenBiz/issues"
+  },
+  "keywords": [
+    "self-agent-id",
+    "x402",
+    "celo",
+    "payments",
+    "identity",
+    "bountygate"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     }
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

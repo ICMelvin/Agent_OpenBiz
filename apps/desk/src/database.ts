@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import type { HumanQuotaStore, QuotaReservation } from "@bountygate/gateway";
+import type { Severity } from "./severity.js";
 
 export interface NewReportRecord {
   id: string;
@@ -24,7 +25,36 @@ export interface NewReportRecord {
 export interface ReportRecord extends NewReportRecord {
   status: string;
   txHash: string | null;
+  severity: Severity | null;
 }
+
+export interface PayoutRecord {
+  reportId: string;
+  nullifier: string;
+  recipient: string;
+  severity: Severity;
+  amountUnits: string;
+  status: "pending" | "paid" | "blocked" | "failed";
+  txHash: string | null;
+  tagVerified: boolean | null;
+  tagResult: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface StartPayoutInput {
+  reportId: string;
+  severity: Severity;
+  amount: bigint;
+  nullifierLifetimeCap: bigint;
+  globalBudgetCap: bigint;
+  blockedReason?: string;
+}
+
+export type StartPayoutResult =
+  | { kind: "reserved"; payout: PayoutRecord }
+  | { kind: "blocked"; payout: PayoutRecord }
+  | { kind: "duplicate"; payout: PayoutRecord };
 
 export interface LedgerEvent {
   reportId?: string;
@@ -63,7 +93,8 @@ export class SqliteLedger implements HumanQuotaStore {
         freshness TEXT NOT NULL CHECK (freshness IN ('fresh', 'stale')),
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        tx_hash TEXT
+        tx_hash TEXT,
+        severity TEXT
       );
       CREATE TABLE IF NOT EXISTS ledger_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,6 +118,22 @@ export class SqliteLedger implements HumanQuotaStore {
         period_start INTEGER NOT NULL,
         expires_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS payouts (
+        report_id TEXT PRIMARY KEY REFERENCES reports(id),
+        nullifier TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        severity TEXT NOT NULL CHECK (severity IN ('low', 'medium', 'high')),
+        amount_units TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'paid', 'blocked', 'failed')),
+        tx_hash TEXT,
+        tag_verified INTEGER,
+        tag_result TEXT,
+        reason TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS payouts_nullifier_status
+        ON payouts(nullifier, status);
     `);
 
     const reportColumns = new Set(
@@ -100,6 +147,9 @@ export class SqliteLedger implements HumanQuotaStore {
     }
     if (!reportColumns.has("poc_result")) {
       this.database.exec("ALTER TABLE reports ADD COLUMN poc_result TEXT");
+    }
+    if (!reportColumns.has("severity")) {
+      this.database.exec("ALTER TABLE reports ADD COLUMN severity TEXT");
     }
   }
 
@@ -154,7 +204,11 @@ export class SqliteLedger implements HumanQuotaStore {
 
   setReportPayment(reportId: string, txHash: string): void {
     const result = this.database
-      .prepare("UPDATE reports SET tx_hash = ?, status = 'accepted' WHERE id = ?")
+      .prepare(
+        `UPDATE reports
+         SET tx_hash = ?, status = CASE WHEN status = 'paid_out' THEN status ELSE 'accepted' END
+         WHERE id = ?`,
+      )
       .run(txHash, reportId);
     if (result.changes !== 1) throw new Error(`Report ${reportId} was not found for payment.`);
   }
@@ -167,6 +221,175 @@ export class SqliteLedger implements HumanQuotaStore {
       .prepare("UPDATE reports SET poc_result = ? WHERE id = ?")
       .run(result, reportId);
     if (update.changes !== 1) throw new Error(`Report ${reportId} was not found for its PoC result.`);
+  }
+
+  setReportSeverity(reportId: string, severity: Severity): void {
+    const update = this.database
+      .prepare("UPDATE reports SET severity = ? WHERE id = ?")
+      .run(severity, reportId);
+    if (update.changes !== 1) throw new Error(`Report ${reportId} was not found for its severity.`);
+  }
+
+  startPayout(input: StartPayoutInput): StartPayoutResult {
+    const start = this.database.transaction((): StartPayoutResult => {
+      const existing = this.getPayout(input.reportId);
+      if (existing) return { kind: "duplicate", payout: existing };
+
+      const report = this.database
+        .prepare<[string], { nullifier: string; agentAddress: string; pocResult: string | null }>(
+          `SELECT nullifier, agent_address AS agentAddress, poc_result AS pocResult
+           FROM reports WHERE id = ?`,
+        )
+        .get(input.reportId);
+      if (!report) throw new Error(`Report ${input.reportId} was not found for payout.`);
+
+      let reason = input.blockedReason;
+      if (!reason && report.pocResult !== "passed") reason = "poc_not_passed";
+
+      if (!reason) {
+        const totals = this.database
+          .prepare<
+            [string],
+            { amount: string | null }
+          >(
+            `SELECT SUM(CAST(amount_units AS INTEGER)) AS amount
+             FROM payouts WHERE nullifier = ? AND status IN ('pending', 'paid')`,
+          )
+          .get(report.nullifier);
+        const globalTotal = this.database
+          .prepare<[], { amount: string | null }>(
+            `SELECT SUM(CAST(amount_units AS INTEGER)) AS amount
+             FROM payouts WHERE status IN ('pending', 'paid')`,
+          )
+          .get();
+        if (BigInt(totals?.amount ?? "0") + input.amount > input.nullifierLifetimeCap) {
+          reason = "nullifier_lifetime_cap";
+        } else if (BigInt(globalTotal?.amount ?? "0") + input.amount > input.globalBudgetCap) {
+          reason = "global_budget_cap";
+        }
+      }
+
+      const now = new Date().toISOString();
+      this.database
+        .prepare(
+          `INSERT INTO payouts
+            (report_id, nullifier, recipient, severity, amount_units, status,
+             tx_hash, tag_verified, tag_result, reason, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+        )
+        .run(
+          input.reportId,
+          report.nullifier,
+          report.agentAddress,
+          input.severity,
+          input.amount.toString(),
+          reason ? "blocked" : "pending",
+          reason ?? null,
+          now,
+          now,
+        );
+      const payout = this.getPayout(input.reportId);
+      if (!payout) throw new Error(`Payout ledger entry for ${input.reportId} was not saved.`);
+      return reason ? { kind: "blocked", payout } : { kind: "reserved", payout };
+    });
+    return start();
+  }
+
+  finishPayout(
+    reportId: string,
+    input: { txHash: string; tagResult: string },
+  ): void {
+    const finish = this.database.transaction(() => {
+      const update = this.database
+        .prepare(
+          `UPDATE payouts
+           SET status = 'paid', tx_hash = ?, tag_verified = 1, tag_result = ?,
+               reason = NULL, updated_at = ?
+           WHERE report_id = ? AND status = 'pending'`,
+        )
+        .run(input.txHash, input.tagResult, new Date().toISOString(), reportId);
+      if (update.changes !== 1) {
+        throw new Error(`Payout ${reportId} was not pending when its transaction completed.`);
+      }
+      this.database
+        .prepare("UPDATE reports SET status = 'paid_out' WHERE id = ?")
+        .run(reportId);
+    });
+    finish();
+  }
+
+  failPayout(
+    reportId: string,
+    reason: string,
+    txHash?: string,
+    tagVerification?: { verified: boolean; result: string },
+  ): void {
+    const update = this.database
+      .prepare(
+        `UPDATE payouts
+         SET status = 'failed', reason = ?, tx_hash = COALESCE(?, tx_hash),
+             tag_verified = COALESCE(?, tag_verified),
+             tag_result = COALESCE(?, tag_result), updated_at = ?
+         WHERE report_id = ? AND status = 'pending'`,
+      )
+      .run(
+        reason,
+        txHash ?? null,
+        tagVerification ? Number(tagVerification.verified) : null,
+        tagVerification?.result ?? null,
+        new Date().toISOString(),
+        reportId,
+      );
+    if (update.changes !== 1) {
+      throw new Error(`Payout ${reportId} was not pending when its failure was recorded.`);
+    }
+    this.recordEvent({
+      reportId,
+      stage: "payout",
+      decision: "failed",
+      ...(txHash ? { txHash } : {}),
+      details: { reason },
+    });
+  }
+
+  getPayout(reportId: string): PayoutRecord | undefined {
+    const row = this.database
+      .prepare<[string], Omit<PayoutRecord, "tagVerified"> & { tagVerified: number | null }>(
+        `SELECT report_id AS reportId, nullifier, recipient, severity,
+                amount_units AS amountUnits, status, tx_hash AS txHash,
+                tag_verified AS tagVerified, tag_result AS tagResult, reason,
+                created_at AS createdAt
+         FROM payouts WHERE report_id = ?`,
+      )
+      .get(reportId);
+    if (!row) return undefined;
+    return { ...row, tagVerified: row.tagVerified === null ? null : row.tagVerified === 1 };
+  }
+
+  payoutTransactions(): Array<{
+    reportId: string;
+    txHash: string;
+    amountUnits: string;
+    recipient: string;
+    severity: Severity;
+  }> {
+    return this.database
+      .prepare<
+        [],
+        {
+          reportId: string;
+          txHash: string;
+          amountUnits: string;
+          recipient: string;
+          severity: Severity;
+        }
+      >(
+        `SELECT report_id AS reportId, tx_hash AS txHash,
+                amount_units AS amountUnits, recipient, severity
+         FROM payouts WHERE status = 'paid' AND tx_hash IS NOT NULL
+         ORDER BY created_at`,
+      )
+      .all();
   }
 
   markReportPaymentFailed(reportId: string | undefined, details: Record<string, unknown>): void {
@@ -191,7 +414,7 @@ export class SqliteLedger implements HumanQuotaStore {
                 proof_of_concept AS proofOfConcept, poc_test AS pocTest,
                 poc_result AS pocResult, agent_address AS agentAddress,
                 agent_id AS agentId, nullifier, freshness, status,
-                created_at AS createdAt, tx_hash AS txHash
+                created_at AS createdAt, tx_hash AS txHash, severity
          FROM reports WHERE id = ?`,
       )
       .get(id);
@@ -208,6 +431,7 @@ export class SqliteLedger implements HumanQuotaStore {
     verifiedAgentsSeen: number;
     reports: number;
     payouts: number;
+    totalPaid: string;
     transactionHashes: string[];
   } {
     const row = this.database
@@ -215,11 +439,24 @@ export class SqliteLedger implements HumanQuotaStore {
         verifiedAgentsSeen: number;
         reports: number;
         payouts: number | null;
+        totalPaid: number | null;
       }>(
         `SELECT
-           COUNT(DISTINCT agent_address) AS verifiedAgentsSeen,
+         (
+           SELECT COUNT(DISTINCT agent_address) FROM (
+             SELECT agent_address FROM reports
+             UNION
+             SELECT json_extract(details_json, '$.agentAddress') AS agent_address
+             FROM ledger_events
+             WHERE stage = 'self_verification'
+               AND decision IN ('fresh', 'stale')
+               AND json_extract(details_json, '$.agentAddress') IS NOT NULL
+           )
+         ) AS verifiedAgentsSeen,
            COUNT(*) AS reports,
-           SUM(CASE WHEN status = 'paid_out' THEN 1 ELSE 0 END) AS payouts
+           (SELECT COUNT(*) FROM payouts WHERE status = 'paid') AS payouts,
+           (SELECT SUM(CAST(amount_units AS INTEGER)) FROM payouts WHERE status = 'paid')
+             AS totalPaid
          FROM reports`,
       )
       .get();
@@ -234,6 +471,7 @@ export class SqliteLedger implements HumanQuotaStore {
       verifiedAgentsSeen: row?.verifiedAgentsSeen ?? 0,
       reports: row?.reports ?? 0,
       payouts: row?.payouts ?? 0,
+      totalPaid: (row?.totalPaid ?? 0).toString(),
       transactionHashes,
     };
   }

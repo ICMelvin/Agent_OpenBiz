@@ -8,6 +8,7 @@ SESSION_FILE="$ROOT_DIR/.self/session.json"
 EXPORT_LOG="$ROOT_DIR/.self/export.log"
 
 cd "$ROOT_DIR"
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$ROOT_DIR/apps/desk/src/load-root-env.mjs"
 mkdir -p "$ROOT_DIR/.self"
 chmod 700 "$ROOT_DIR/.self"
 

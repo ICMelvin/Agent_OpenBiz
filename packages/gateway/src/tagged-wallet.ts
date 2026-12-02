@@ -20,8 +20,19 @@ function requiredTag(): string {
   return tag;
 }
 
+export class TaggedTransactionError extends Error {
+  constructor(
+    readonly hash: Hash,
+    message: string,
+  ) {
+    super(`Tagged transaction ${hash} verification failed: ${message}`);
+    this.name = "TaggedTransactionError";
+  }
+}
+
 export class TaggedWallet {
   private readonly tag: string;
+  private readonly account: ReturnType<typeof privateKeyToAccount>;
   private readonly publicClient: ReturnType<typeof createPublicClient>;
   private readonly walletClient: ReturnType<typeof createWalletClient>;
 
@@ -30,6 +41,7 @@ export class TaggedWallet {
     const chain = createNetworkChain(config);
     const account = privateKeyToAccount(privateKey);
 
+    this.account = account;
     this.tag = tag;
     this.publicClient = createPublicClient({
       chain,
@@ -59,9 +71,18 @@ export class TaggedWallet {
   ): Promise<Hash> {
     const hash =
       "functionName" in request
-        ? await this.walletClient.writeContract(request)
+        ? await this.walletClient.writeContract({
+            ...request,
+            account: request.account ?? this.account,
+          })
         : await this.walletClient.sendTransaction(request);
-    await this.verifyTx(hash);
+    await this.waitForTransactionReceipt(hash);
+    try {
+      await this.verifyTx(hash);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Attribution verification failed.";
+      throw new TaggedTransactionError(hash, message);
+    }
     return hash;
   }
 
@@ -71,6 +92,14 @@ export class TaggedWallet {
       throw new Error(`Attribution tag verification failed for transaction ${hash}.`);
     }
     return attribution;
+  }
+
+  async waitForTransactionReceipt(hash: Hash) {
+    const receipt = await this.publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") {
+      throw new Error(`Tagged transaction ${hash} reverted.`);
+    }
+    return receipt;
   }
 }
 

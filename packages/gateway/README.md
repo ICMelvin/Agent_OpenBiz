@@ -3,6 +3,16 @@
 Self Agent ID request verification, nullifier-keyed limits, Celo x402 seller
 middleware, and the attributed viem wallet chokepoint used by BountyGate.
 
+## Install
+
+```sh
+npm install @bountygate/gateway
+```
+
+The package requires Node.js 20 or newer and is published as ESM with TypeScript
+declarations. Chain selection defaults to Celo Sepolia; set `NETWORK=mainnet`
+only after completing the repository's mainnet readiness checks.
+
 ## Self gate
 
 `selfAgentGate()` verifies the Self signature against the exact raw request
@@ -52,3 +62,7 @@ Do not create another wallet client for application transactions.
 
 The hosted Celo facilitator does not yet emit Schema 2 attribution tags, so its
 x402 settlement transactions are not tagged by this package.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).

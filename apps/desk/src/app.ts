@@ -17,6 +17,10 @@ import { z } from "zod";
 import { SqliteLedger } from "./database.js";
 import { routeReport } from "./manager.js";
 import { runPocTest } from "./poc-runner.js";
+import { createPayoutProcessor, type PayoutOutcome } from "./payout.js";
+import { formatUsdc } from "./payout-config.js";
+import { publicStatsPage } from "./public-page.js";
+import { scoreSeverity } from "./severity.js";
 import { normalizedReportHash, ReportSchema } from "./triage.js";
 
 const routeIdSchema = z.string().uuid();
@@ -66,12 +70,20 @@ export interface DeskAppOptions {
   ledger?: SqliteLedger;
   verifier?: SelfVerifier;
   paymentMiddleware?: ReturnType<typeof createX402SellerMiddleware>;
+  payout?: (reportId: string, severity: "low" | "medium" | "high") => Promise<PayoutOutcome>;
+  pocRunner?: typeof runPocTest;
+  freshDailyLimit?: number;
+  staleDailyLimit?: number;
+  reportRouter?: typeof routeReport;
 }
 
 export function createDeskApp(options: DeskAppOptions = {}) {
   const ledger = options.ledger ?? new SqliteLedger();
   const verifier = options.verifier ?? createSelfAgentVerifier();
   const paymentMiddleware = options.paymentMiddleware ?? createX402SellerMiddleware();
+  const payout = options.payout ?? createPayoutProcessor(ledger);
+  const pocRunner = options.pocRunner ?? runPocTest;
+  const reportRouter = options.reportRouter ?? routeReport;
   const config = getNetworkConfig();
   const app = new Hono<SelfGateEnvironment>();
 
@@ -103,8 +115,8 @@ export function createDeskApp(options: DeskAppOptions = {}) {
         }),
     }),
     humanQuota(ledger, {
-      freshLimit: freshDailyLimit,
-      staleLimit: staleDailyLimit,
+      freshLimit: options.freshDailyLimit ?? freshDailyLimit,
+      staleLimit: options.staleDailyLimit ?? staleDailyLimit,
       windowMs: quotaWindowMs,
       isPaymentSettled: isX402SettlementSuccessful,
       onDecision: (decision) =>
@@ -223,10 +235,15 @@ export function createDeskApp(options: DeskAppOptions = {}) {
         reportId: result.reportId,
         stage: "triage",
         decision: "accepted",
-        details: { normalizedHash },
+        details: {
+          normalizedHash,
+          claimedCategory: report.category,
+          ...(report.pocImpact ? { claimedImpact: report.pocImpact } : {}),
+          ...(report.claimedSeverity ? { claimedSeverity: report.claimedSeverity } : {}),
+        },
       });
 
-      const route = await routeReport(report);
+      const route = await reportRouter(report);
       ledger.recordEvent({
         reportId: result.reportId,
         stage: "manager",
@@ -239,9 +256,11 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       });
 
       let pocResult: Awaited<ReturnType<typeof runPocTest>> | undefined;
+      let severity: "low" | "medium" | "high" | undefined;
+      let payoutResult: PayoutOutcome | undefined;
       if (route.decision.specialist === "poc_checker") {
         if (report.pocTest) {
-          pocResult = await runPocTest(report.targetId, report.pocTest);
+          pocResult = await pocRunner(report.targetId, report.pocTest);
           ledger.setReportPocResult(result.reportId, pocResult.status);
           ledger.recordEvent({
             reportId: result.reportId,
@@ -256,13 +275,50 @@ export function createDeskApp(options: DeskAppOptions = {}) {
             },
           });
           if (pocResult.status === "unavailable") {
-            return context.json({ error: "The PoC sandbox is unavailable." }, 503);
+            return context.json(
+              { error: "The PoC sandbox is unavailable.", detail: pocResult.detail },
+              503,
+            );
+          }
+          if (pocResult.status === "passed") {
+            if (pocResult.assessment) {
+              const { bugClass, impact, nonce } = pocResult.assessment;
+              severity = scoreSeverity(bugClass, impact);
+              ledger.setReportSeverity(result.reportId, severity);
+              ledger.recordEvent({
+                reportId: result.reportId,
+                stage: "severity",
+                decision: severity,
+                details: { bugClass, impact, harnessNonce: nonce },
+              });
+              payoutResult = await payout(result.reportId, severity);
+            } else {
+              ledger.recordEvent({
+                reportId: result.reportId,
+                stage: "payout",
+                decision: "not_paid",
+                details: { reason: "no_trusted_impact_measurement" },
+              });
+            }
+          } else {
+            ledger.recordEvent({
+              reportId: result.reportId,
+              stage: "payout",
+              decision: "not_paid",
+              details: { reason: "poc_not_passed", pocResult: pocResult.status },
+            });
           }
         } else {
           ledger.recordEvent({
             reportId: result.reportId,
             stage: "poc_checker",
             decision: "no_test_submitted",
+          });
+          ledger.recordEvent({
+            reportId: result.reportId,
+            stage: "payout",
+            decision: "not_paid",
+            details: { reason: "poc_not_passed" },
           });
         }
       }
@@ -283,11 +339,15 @@ export function createDeskApp(options: DeskAppOptions = {}) {
                 },
               }
             : {}),
+          ...(severity ? { severity } : {}),
+          ...(payoutResult ? { payout: payoutResult } : {}),
         },
         202,
       );
     },
   );
+
+  app.get("/", (context) => context.html(publicStatsPage()));
 
   app.get("/v1/reports/:id", (context) => {
     const parsedId = routeIdSchema.safeParse(context.req.param("id"));
@@ -298,6 +358,7 @@ export function createDeskApp(options: DeskAppOptions = {}) {
 
     const report = ledger.getReport(parsedId.data);
     if (!report) return context.json({ error: "Report not found." }, 404);
+    const payoutRecord = ledger.getPayout(report.id);
 
     ledger.recordEvent({
       reportId: report.id,
@@ -313,19 +374,36 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       proofOfConcept: report.proofOfConcept,
       pocResult: report.pocResult,
       status: report.status,
+      severity: report.severity,
       createdAt: report.createdAt,
       txHash: report.txHash,
       txUrl: report.txHash ? `${config.explorerUrl}/tx/${report.txHash}` : null,
+      payout: payoutRecord
+        ? {
+            ...payoutRecord,
+            amount: formatUsdc(payoutRecord.amountUnits),
+            txUrl: payoutRecord.txHash
+              ? `${config.explorerUrl}/tx/${payoutRecord.txHash}`
+              : null,
+          }
+        : null,
     });
   });
 
   app.get("/v1/stats", (context) => {
     const stats = ledger.stats();
     return context.json({
+      network: config.name,
       ...stats,
+      totalPaid: formatUsdc(stats.totalPaid),
       transactions: stats.transactionHashes.map((hash) => ({
         hash,
         url: `${config.explorerUrl}/tx/${hash}`,
+      })),
+      payoutTransactions: ledger.payoutTransactions().map((payoutTx) => ({
+        ...payoutTx,
+        amount: formatUsdc(payoutTx.amountUnits),
+        url: `${config.explorerUrl}/tx/${payoutTx.txHash}`,
       })),
     });
   });

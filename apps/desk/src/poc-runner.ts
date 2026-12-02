@@ -1,14 +1,22 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import type { PocImpact, ReportBugClass } from "./severity.js";
 
 const targetRoot = fileURLToPath(new URL("../../../targets/vault-demo", import.meta.url));
 const maxSourceLength = 16_000;
 const maxCapturedOutput = 8_192;
+const bugClassSchema = z.enum(["access_control", "reentrancy", "other"]);
+const measurementSchema = z.object({
+  nonce: z.string().uuid(),
+  bugClass: bugClassSchema,
+  fundsExtractedBps: z.number().int().min(0).max(10_000),
+  privilegedFunctionReached: z.boolean(),
+}).strict();
 
 const scopeSchema = z
   .object({
@@ -20,6 +28,16 @@ const scopeSchema = z
     sourceFiles: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)),
     allowedImports: z.array(z.string().min(1)),
     submittedTestPath: z.literal("pocs/SubmittedPoC.t.sol"),
+    measurementHarness: z.object({
+      path: z.string().min(1),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict(),
+    trustedPoCs: z.array(z.object({
+      path: z.string().min(1),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      bugClass: z.enum(["access_control", "reentrancy"]),
+      harnessTest: z.string().regex(/^test[A-Za-z0-9_]+$/),
+    }).strict()).min(1),
     dockerImage: z.string().min(1),
     sandbox: z
       .object({
@@ -52,7 +70,14 @@ export interface PocRunResult {
   detail: string;
   rejectionReason?: PocRejectionReason;
   durationMs: number;
+  assessment?: {
+    bugClass: ReportBugClass;
+    impact: PocImpact;
+    nonce: string;
+  };
 }
+
+type PocAssessment = NonNullable<PocRunResult["assessment"]>;
 
 type SourceCheck =
   | { accepted: true }
@@ -222,34 +247,65 @@ export function inspectPocSource(source: string, allowedImports: string[]): Sour
   return { accepted: true };
 }
 
+function resolveTargetFile(relativePath: string): string {
+  if (isAbsolute(relativePath)) {
+    throw new Error("Pinned PoC scope contains an absolute source path.");
+  }
+  const absolutePath = resolve(targetRoot, relativePath);
+  const targetRelativePath = relative(targetRoot, absolutePath);
+  if (targetRelativePath === ".." || targetRelativePath.startsWith(`..${sep}`)) {
+    throw new Error("Pinned PoC scope contains a source path outside its target.");
+  }
+  return absolutePath;
+}
+
+async function readPinnedSource(relativePath: string, expectedHash: string): Promise<Buffer> {
+  const source = await readFile(resolveTargetFile(relativePath));
+  const actualHash = createHash("sha256").update(source).digest("hex");
+  if (actualHash !== expectedHash) {
+    throw new Error(`Pinned PoC source hash mismatch for ${relativePath}.`);
+  }
+  return source;
+}
+
 async function loadPinnedScope() {
   const rawScope = await readFile(resolve(targetRoot, "scope.json"), "utf8");
   const scope = scopeSchema.parse(JSON.parse(rawScope));
   const sources = new Map<string, Buffer>();
 
   for (const [relativePath, expectedHash] of Object.entries(scope.sourceFiles)) {
-    if (isAbsolute(relativePath)) throw new Error("Pinned PoC scope contains an absolute source path.");
-    const absolutePath = resolve(targetRoot, relativePath);
-    if (relative(targetRoot, absolutePath).startsWith(`..${sep}`)) {
-      throw new Error("Pinned PoC scope contains a source path outside its target.");
-    }
-    const source = await readFile(absolutePath);
-    const actualHash = createHash("sha256").update(source).digest("hex");
-    if (actualHash !== expectedHash) {
-      throw new Error(`Pinned PoC source hash mismatch for ${relativePath}.`);
-    }
-    sources.set(relativePath, source);
+    sources.set(relativePath, await readPinnedSource(relativePath, expectedHash));
   }
 
-  return { scope, sources };
+  const measurementHarness = await readPinnedSource(
+    scope.measurementHarness.path,
+    scope.measurementHarness.sha256,
+  );
+  const trustedPoCs = await Promise.all(
+    scope.trustedPoCs.map(async (trustedPoC) => ({
+      ...trustedPoC,
+      source: await readPinnedSource(trustedPoC.path, trustedPoC.sha256),
+    })),
+  );
+
+  return { scope, sources, measurementHarness, trustedPoCs };
 }
 
 interface DockerResult {
   exitCode: number;
   timedOut: boolean;
   outputLimitReached: boolean;
+  output: string;
   spawnError?: string;
   durationMs: number;
+}
+
+interface DockerRunOptions {
+  testPath: string;
+  testName?: string;
+  verbosity?: number;
+  runNonce?: string;
+  outcomeDirectory?: string;
 }
 
 function appendOutput(current: string, chunk: Buffer): { value: string; overflow: boolean } {
@@ -267,7 +323,12 @@ function killContainer(name: string): void {
   killer.on("error", () => undefined);
 }
 
-function runDocker(image: string, stageRoot: string, timeoutMs: number): Promise<DockerResult> {
+function runDocker(
+  image: string,
+  stageRoot: string,
+  timeoutMs: number,
+  options: DockerRunOptions,
+): Promise<DockerResult> {
   const containerName = `bountygate-poc-${randomUUID()}`;
   const argumentsList = [
     "run",
@@ -294,6 +355,10 @@ function runDocker(image: string, stageRoot: string, timeoutMs: number): Promise
     "FOUNDRY_PROFILE=default",
     "--mount",
     `type=bind,source=${stageRoot},target=/scope,readonly`,
+    ...(options.outcomeDirectory
+      ? ["--mount", `type=bind,source=${options.outcomeDirectory},target=/outcome`]
+      : []),
+    ...(options.runNonce ? ["--env", `BOUNTYGATE_RUN_NONCE=${options.runNonce}`] : []),
     image,
     "forge",
     "test",
@@ -302,7 +367,9 @@ function runDocker(image: string, stageRoot: string, timeoutMs: number): Promise
     "--root",
     "/scope",
     "--match-path",
-    "pocs/SubmittedPoC.t.sol",
+    options.testPath,
+    ...(options.testName ? ["--match-test", options.testName] : []),
+    ...(options.verbosity ? [`-${"v".repeat(options.verbosity)}`] : []),
     "--out",
     "/tmp/out",
     "--cache-path",
@@ -342,6 +409,7 @@ function runDocker(image: string, stageRoot: string, timeoutMs: number): Promise
         exitCode: -1,
         timedOut: false,
         outputLimitReached: false,
+        output,
         spawnError: error.code ?? "SPAWN_FAILED",
         durationMs: Date.now() - startedAt,
       });
@@ -354,27 +422,190 @@ function runDocker(image: string, stageRoot: string, timeoutMs: number): Promise
         exitCode: code ?? -1,
         timedOut,
         outputLimitReached,
+        output,
         durationMs: Date.now() - startedAt,
       });
     });
   });
 }
 
-export async function runPocTest(targetId: string, source: string): Promise<PocRunResult> {
-  const startedAt = Date.now();
-  let scope: Awaited<ReturnType<typeof loadPinnedScope>>["scope"];
+export function dockerUnavailableDetail(result: {
+  exitCode: number;
+  output: string;
+  spawnError?: string;
+}): string {
+  if (result.spawnError === "ENOENT") return "Docker executable is not installed or not on PATH.";
+  if (/cannot connect to the docker daemon|is the docker daemon running/i.test(result.output)) {
+    return "Docker daemon is not running or is not reachable.";
+  }
+  if (/no such image|image .* not found|pull access denied/i.test(result.output)) {
+    return "PoC sandbox image is missing; build it with the desk build:poc-sandbox script.";
+  }
+  return `Docker could not start the PoC sandbox container (exit code ${result.exitCode}).`;
+}
+
+type MeasurementRunResult =
+  | {
+      ok: true;
+      assessment: PocAssessment;
+      durationMs: number;
+    }
+  | {
+      ok: false;
+      status: "failed" | "timed_out" | "unavailable";
+      detail: string;
+      durationMs: number;
+    };
+
+async function runPinnedMeasurement(
+  pinned: Awaited<ReturnType<typeof loadPinnedScope>>,
+  trustedPoC: Awaited<ReturnType<typeof loadPinnedScope>>["trustedPoCs"][number],
+  nonce: string,
+): Promise<MeasurementRunResult> {
+  const tempBase = resolve(tmpdir());
+  const stageRoot = await mkdtemp(resolve(tempBase, "bountygate-impact-"));
+  await chmod(stageRoot, 0o755);
+  let outcomeDirectory: string | undefined;
 
   try {
-    const pinned = await loadPinnedScope();
-    scope = pinned.scope;
+    outcomeDirectory = await mkdtemp(resolve(tempBase, "bountygate-impact-output-"));
+    if (
+      !stageRoot.startsWith(`${tempBase}${sep}`) ||
+      !outcomeDirectory.startsWith(`${tempBase}${sep}`)
+    ) {
+      throw new Error("Impact harness directories must be created under the system temp directory.");
+    }
+    await chmod(outcomeDirectory, 0o777);
+    for (const [relativePath, contents] of pinned.sources) {
+      const destination = resolve(stageRoot, relativePath);
+      await mkdir(dirname(destination), { recursive: true, mode: 0o755 });
+      if (relativePath === "foundry.toml") {
+        const sourceConfig = contents.toString("utf8");
+        const harnessConfig = sourceConfig.replace(
+          /^fs_permissions\s*=\s*\[\s*\]\s*$/m,
+          'fs_permissions = [{ access = "write", path = "/outcome" }]',
+        );
+        if (harnessConfig === sourceConfig) {
+          throw new Error("Pinned Foundry configuration did not contain the expected empty filesystem policy.");
+        }
+        await writeFile(destination, harnessConfig, { mode: 0o444, flag: "wx" });
+      } else {
+        await writeFile(destination, contents, { mode: 0o444, flag: "wx" });
+      }
+    }
+
+    const harnessDestination = resolve(stageRoot, pinned.scope.measurementHarness.path);
+    await mkdir(dirname(harnessDestination), { recursive: true, mode: 0o755 });
+    await writeFile(harnessDestination, pinned.measurementHarness, { mode: 0o444, flag: "wx" });
+
+    const result = await runDocker(
+      pinned.scope.dockerImage,
+      stageRoot,
+      pinned.scope.sandbox.timeoutMs,
+      {
+        testPath: pinned.scope.measurementHarness.path,
+        testName: trustedPoC.harnessTest,
+        runNonce: nonce,
+        outcomeDirectory,
+      },
+    );
+    if (result.timedOut) {
+      return {
+        ok: false,
+        status: "timed_out",
+        detail: "Pinned impact harness exceeded the sandbox time limit.",
+        durationMs: result.durationMs,
+      };
+    }
+    if (result.spawnError || result.exitCode === 125) {
+      return {
+        ok: false,
+        status: "unavailable",
+        detail: dockerUnavailableDetail(result),
+        durationMs: result.durationMs,
+      };
+    }
+    if (result.exitCode !== 0 || result.outputLimitReached) {
+      return {
+        ok: false,
+        status: "failed",
+        detail: "Pinned impact harness failed; payout is disabled.",
+        durationMs: result.durationMs,
+      };
+    }
+
+    let rawResult: string;
+    try {
+      rawResult = await readFile(resolve(outcomeDirectory, `${nonce}.json`), "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return {
+          ok: false,
+          status: "failed",
+          detail: "Pinned impact harness produced no separate measurement result; payout is disabled.",
+          durationMs: result.durationMs,
+        };
+      }
+      throw error;
+    }
+    let decodedResult: unknown;
+    try {
+      decodedResult = JSON.parse(rawResult);
+    } catch {
+      return {
+        ok: false,
+        status: "failed",
+        detail: "Pinned impact harness produced invalid measurement data; payout is disabled.",
+        durationMs: result.durationMs,
+      };
+    }
+    const parsedResult = measurementSchema.safeParse(decodedResult);
+    if (
+      !parsedResult.success ||
+      parsedResult.data.nonce !== nonce ||
+      parsedResult.data.bugClass !== trustedPoC.bugClass
+    ) {
+      return {
+        ok: false,
+        status: "failed",
+        detail: "Pinned impact harness result did not match the trusted run; payout is disabled.",
+        durationMs: result.durationMs,
+      };
+    }
+
+    return {
+      ok: true,
+      assessment: {
+        bugClass: parsedResult.data.bugClass,
+        impact: {
+          fundsExtractedBps: parsedResult.data.fundsExtractedBps,
+          privilegedFunctionReached: parsedResult.data.privilegedFunctionReached,
+        },
+        nonce,
+      },
+      durationMs: result.durationMs,
+    };
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true });
+    if (outcomeDirectory) await rm(outcomeDirectory, { recursive: true, force: true });
+  }
+}
+
+export async function runPocTest(targetId: string, source: string): Promise<PocRunResult> {
+  const startedAt = Date.now();
+  let pinned: Awaited<ReturnType<typeof loadPinnedScope>>;
+
+  try {
+    pinned = await loadPinnedScope();
   } catch {
     return {
       status: "unavailable",
-      detail: "Pinned PoC scope could not be loaded or verified.",
+      detail: "Pinned PoC scope or impact harness could not be loaded or verified.",
       durationMs: Date.now() - startedAt,
     };
   }
 
+  const { scope } = pinned;
   if (targetId !== scope.targetId) {
     return {
       status: "rejected",
@@ -396,12 +627,12 @@ export async function runPocTest(targetId: string, source: string): Promise<PocR
 
   const tempBase = resolve(tmpdir());
   const stageRoot = await mkdtemp(resolve(tempBase, "bountygate-poc-"));
+  await chmod(stageRoot, 0o755);
   if (!stageRoot.startsWith(`${tempBase}${sep}`)) {
     throw new Error("PoC staging directory was created outside the system temp directory.");
   }
 
   try {
-    const pinned = await loadPinnedScope();
     for (const [relativePath, contents] of pinned.sources) {
       const destination = resolve(stageRoot, relativePath);
       await mkdir(dirname(destination), { recursive: true, mode: 0o755 });
@@ -412,7 +643,10 @@ export async function runPocTest(targetId: string, source: string): Promise<PocR
     await mkdir(dirname(testDestination), { recursive: true, mode: 0o755 });
     await writeFile(testDestination, source, { mode: 0o444, flag: "wx" });
 
-    const result = await runDocker(scope.dockerImage, stageRoot, scope.sandbox.timeoutMs);
+    const result = await runDocker(scope.dockerImage, stageRoot, scope.sandbox.timeoutMs, {
+      testPath: scope.submittedTestPath,
+      verbosity: 2,
+    });
     if (result.timedOut) {
       return {
         status: "timed_out",
@@ -430,22 +664,42 @@ export async function runPocTest(targetId: string, source: string): Promise<PocR
     if (result.spawnError) {
       return {
         status: "unavailable",
-        detail: `Docker could not be started (${result.spawnError}).`,
+        detail: dockerUnavailableDetail(result),
         durationMs: result.durationMs,
       };
     }
     if (result.exitCode === 125) {
       return {
         status: "unavailable",
-        detail: "Docker could not start the configured PoC sandbox container.",
+        detail: dockerUnavailableDetail(result),
         durationMs: result.durationMs,
       };
     }
     if (result.exitCode === 0) {
+      const sourceHash = createHash("sha256").update(source).digest("hex");
+      const trustedPoC = pinned.trustedPoCs.find((candidate) => candidate.sha256 === sourceHash);
+      if (!trustedPoC) {
+        return {
+          status: "passed",
+          detail: "Foundry PoC passed, but it does not match a pinned payout-eligible exploit.",
+          durationMs: result.durationMs,
+        };
+      }
+
+      const nonce = randomUUID();
+      const measurement = await runPinnedMeasurement(pinned, trustedPoC, nonce);
+      if (!measurement.ok) {
+        return {
+          status: measurement.status,
+          detail: measurement.detail,
+          durationMs: Date.now() - startedAt,
+        };
+      }
       return {
         status: "passed",
-        detail: "Foundry PoC test passed in the isolated sandbox.",
-        durationMs: result.durationMs,
+        detail: "Foundry PoC passed; its pinned impact harness completed in a separate sandbox.",
+        assessment: measurement.assessment,
+        durationMs: Date.now() - startedAt,
       };
     }
     return {

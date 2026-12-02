@@ -2,5 +2,18 @@
   "name": "@bountygate/hunter",
   "version": "0.1.0",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bountygate/gateway": "workspace:*",
+    "@selfxyz/agent-sdk": "0.3.1",
+    "@x402/evm": "2.32.0",
+    "@x402/fetch": "2.32.0",
+    "viem": "^2.37.5",
+    "zod": "^4.1.12"
+  }
 }

@@ -30,6 +30,13 @@ describe("desk report triage", () => {
     expect(ReportSchema.safeParse({ ...report, description: "" }).success).toBe(false);
   });
 
+  it("preserves exact PoC source bytes for the pinned sandbox hash check", () => {
+    const source = "contract SubmittedPoC {}\n";
+    const parsed = ReportSchema.parse({ ...report, pocTest: source });
+
+    expect(parsed.pocTest).toBe(source);
+  });
+
   it("normalizes whitespace and case before deduplicating reports", () => {
     const first = ReportSchema.parse(report);
     const second = ReportSchema.parse({
@@ -80,6 +87,27 @@ describe("desk report triage", () => {
     expect(ledger.getReport(record.id)?.status).toBe("queued");
     expect(ledger.getReport(record.id)?.pocResult).toBe("passed");
     expect(ledger.stats()).toMatchObject({ verifiedAgentsSeen: 1, reports: 1, payouts: 0 });
+  });
+
+  it("counts verified agents even when they have no accepted report", () => {
+    const ledger = createLedger();
+    ledger.recordEvent({
+      stage: "self_verification",
+      decision: "fresh",
+      details: { agentAddress: "0x0000000000000000000000000000000000000003" },
+    });
+    ledger.recordEvent({
+      stage: "self_verification",
+      decision: "stale",
+      details: { agentAddress: "0x0000000000000000000000000000000000000003" },
+    });
+    ledger.recordEvent({
+      stage: "self_verification",
+      decision: "fresh",
+      details: { agentAddress: "0x0000000000000000000000000000000000000004" },
+    });
+
+    expect(ledger.stats().verifiedAgentsSeen).toBe(2);
   });
 
   it("shares persisted quota by human nullifier", async () => {

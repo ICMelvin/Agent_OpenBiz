@@ -14,6 +14,24 @@
     "../test/TestBase.sol"
   ],
   "submittedTestPath": "pocs/SubmittedPoC.t.sol",
+  "measurementHarness": {
+    "path": "pocs/ImpactHarness.t.sol",
+    "sha256": "35f3d72d48bd0e85d8b6a44439f8cc261453ae851eb483b18ad502b63016130c"
+  },
+  "trustedPoCs": [
+    {
+      "path": "pocs/AccessControlPoC.t.sol",
+      "sha256": "10dae809a690f0377e1cf66d67068a4c0b3d88f25e8b1b0e1e3894fb02217c18",
+      "bugClass": "access_control",
+      "harnessTest": "testMeasureAccessControlImpact"
+    },
+    {
+      "path": "pocs/ReentrancyPoC.t.sol",
+      "sha256": "66d17432faaaf281758aec09616eec57bb8be18a690dd3f962ee78f09466e7a6",
+      "bugClass": "reentrancy",
+      "harnessTest": "testMeasureReentrancyImpact"
+    }
+  ],
   "dockerImage": "bountygate/foundry-sandbox:v1.8.6-solc0.8.38",
   "sandbox": {
     "network": "none",

@@ -1,8 +1,31 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { inspectPocSource, runPocTest } from "../src/poc-runner.js";
+import { dockerUnavailableDetail, inspectPocSource, runPocTest } from "../src/poc-runner.js";
+import { scoreSeverity } from "../src/severity.js";
 
 const allowedImports = ["../src/VaultDemo.sol", "../test/TestBase.sol"];
+const fakeMarkerPoc = `
+  pragma solidity ^0.8.30;
+  import {VaultDemo} from "../src/VaultDemo.sol";
+  import {TestBase} from "../test/TestBase.sol";
+  contract FakeMarkerPoC is TestBase {
+    function testPrintsFakeImpactMarker() external {
+      address(0x000000000000000000636F6e736F6c652e6c6f67).staticcall(
+        abi.encodeWithSignature(
+          "log(string)",
+          "BOUNTYGATE_RESULT:{\\"bugClass\\":\\"access_control\\",\\"fundsExtractedBps\\":10000}"
+        )
+      );
+      assertEq(1, 1);
+    }
+  }
+`;
+
+function expectSandboxPass(result: Awaited<ReturnType<typeof runPocTest>>): void {
+  if (result.status !== "passed") {
+    throw new Error(`PoC test/harness did not pass (${result.status}): ${result.detail}`);
+  }
+}
 
 const maliciousPocs: Array<{
   name: string;
@@ -81,6 +104,19 @@ describe("PoC preflight checks", () => {
   });
 });
 
+describe("PoC sandbox startup diagnostics", () => {
+  it("distinguishes a missing image from an unavailable Docker daemon", () => {
+    expect(dockerUnavailableDetail({
+      exitCode: 125,
+      output: "No such image: bountygate/foundry-sandbox:v1.8.6-solc0.8.38",
+    })).toContain("PoC sandbox image is missing");
+    expect(dockerUnavailableDetail({
+      exitCode: 125,
+      output: "Cannot connect to the Docker daemon",
+    })).toContain("Docker daemon is not running");
+  });
+});
+
 describe("isolated Foundry PoC runner", () => {
   it(
     "passes a PoC for the seeded reentrancy bug",
@@ -91,7 +127,17 @@ describe("isolated Foundry PoC runner", () => {
       );
       const result = await runPocTest("vault-demo", source);
 
-      expect(result.status).toBe("passed");
+      expectSandboxPass(result);
+      const assessment = result.assessment;
+      expect(assessment).toMatchObject({
+        bugClass: "reentrancy",
+        impact: {
+          fundsExtractedBps: 10_000,
+          privilegedFunctionReached: false,
+        },
+      });
+      if (!assessment) throw new Error("Trusted reentrancy assessment is missing.");
+      expect(scoreSeverity(assessment.bugClass, assessment.impact)).toBe("high");
     },
     60_000,
   );
@@ -105,7 +151,29 @@ describe("isolated Foundry PoC runner", () => {
       );
       const result = await runPocTest("vault-demo", source);
 
-      expect(result.status).toBe("passed");
+      expectSandboxPass(result);
+      const assessment = result.assessment;
+      expect(assessment).toMatchObject({
+        bugClass: "access_control",
+        impact: {
+          fundsExtractedBps: 10_000,
+          privilegedFunctionReached: true,
+        },
+      });
+      if (!assessment) throw new Error("Trusted access-control assessment is missing.");
+      expect(scoreSeverity(assessment.bugClass, assessment.impact)).toBe("high");
+    },
+    60_000,
+  );
+
+  it(
+    "ignores a fake printed severity marker from a passing hunter PoC",
+    async () => {
+      const result = await runPocTest("vault-demo", fakeMarkerPoc);
+
+      expectSandboxPass(result);
+      expect(result.assessment).toBeUndefined();
+      expect(result.detail).toContain("not match a pinned payout-eligible exploit");
     },
     60_000,
   );
