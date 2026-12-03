@@ -117,7 +117,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const ledger = new SqliteLedger();
+  const ledger = new SqliteLedger(process.env.DEMO_DB_PATH?.trim() || undefined);
   let paymentMiddlewareCalls = 0;
   let server: ReturnType<typeof serve> | undefined;
 

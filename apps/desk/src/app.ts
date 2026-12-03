@@ -1,7 +1,7 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { bodyLimit } from "hono/body-limit";
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import {
   createSelfAgentVerifier,
   createX402SellerMiddleware,
@@ -19,6 +19,7 @@ import { routeReport } from "./manager.js";
 import { runPocTest } from "./poc-runner.js";
 import { createPayoutProcessor, type PayoutOutcome } from "./payout.js";
 import { formatUsdc, getPayoutConfig } from "./payout-config.js";
+import { publicLandingPage } from "./landing-page.js";
 import { publicStatsPage } from "./public-page.js";
 import { scoreSeverity } from "./severity.js";
 import { normalizedReportHash, ReportSchema } from "./triage.js";
@@ -27,6 +28,54 @@ const routeIdSchema = z.string().uuid();
 const quotaWindowMs = 86_400_000;
 const freshDailyLimit = 10;
 const staleDailyLimit = 1;
+const defaultRepositoryUrl = "https://github.com/ICMelvin/Agent_OpenBiz";
+
+function publicHttpsUrl(environmentName: string, fallback: string | null = null): string | null {
+  const value = process.env[environmentName]?.trim();
+  if (!value) return fallback;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${environmentName} must be a valid public HTTPS URL.`);
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error(`${environmentName} must be a public HTTPS URL without credentials or query data.`);
+  }
+  return url.href;
+}
+
+function secureHtmlPage(
+  context: Context<SelfGateEnvironment>,
+  render: (nonce: string) => string,
+): Response {
+  const nonce = randomBytes(18).toString("base64url");
+  context.header(
+    "Content-Security-Policy",
+    [
+      "default-src 'none'",
+      `script-src 'nonce-${nonce}'`,
+      `style-src 'nonce-${nonce}'`,
+      "connect-src 'self'",
+      "img-src 'none'",
+      "font-src 'none'",
+      "base-uri 'none'",
+      "form-action 'none'",
+      "frame-ancestors 'none'",
+      "object-src 'none'",
+    ].join("; "),
+  );
+  context.header("X-Content-Type-Options", "nosniff");
+  context.header("Referrer-Policy", "strict-origin-when-cross-origin");
+  return context.html(render(nonce));
+}
 
 interface RateWindow {
   count: number;
@@ -79,6 +128,7 @@ export interface DeskAppOptions {
 
 export function createDeskApp(options: DeskAppOptions = {}) {
   const config = getNetworkConfig();
+  const sepoliaExplorerUrl = getNetworkConfig("sepolia").explorerUrl;
   const payoutConfig = getPayoutConfig(process.env, config.name);
   const ledger = options.ledger ?? new SqliteLedger();
   const verifier = options.verifier ?? createSelfAgentVerifier();
@@ -88,6 +138,21 @@ export function createDeskApp(options: DeskAppOptions = {}) {
     createPayoutProcessor(ledger, { config: payoutConfig, network: config.name });
   const pocRunner = options.pocRunner ?? runPocTest;
   const reportRouter = options.reportRouter ?? routeReport;
+  const landingOptions = {
+    networkName: config.name,
+    networkLabel: config.chainName,
+    explorerUrl: config.explorerUrl,
+    sepoliaExplorerUrl,
+    reportFee: process.env.REPORT_FEE_USDC?.trim() || "0.01",
+    payoutAmounts: {
+      low: formatUsdc(payoutConfig.amounts.low),
+      medium: formatUsdc(payoutConfig.amounts.medium),
+      high: formatUsdc(payoutConfig.amounts.high),
+    },
+    repositoryUrl: publicHttpsUrl("PUBLIC_REPO_URL", defaultRepositoryUrl) ?? defaultRepositoryUrl,
+    agentExplorerUrl: publicHttpsUrl("DESK_ERC8004_URL"),
+    contactUrl: publicHttpsUrl("PROJECT_CONTACT_URL"),
+  };
   const app = new Hono<SelfGateEnvironment>();
 
   app.use("*", async (context, next) => {
@@ -350,7 +415,13 @@ export function createDeskApp(options: DeskAppOptions = {}) {
     },
   );
 
-  app.get("/", (context) => context.html(publicStatsPage()));
+  app.get("/", (context) =>
+    secureHtmlPage(context, (nonce) => publicLandingPage({ ...landingOptions, nonce })),
+  );
+
+  app.get("/stats", (context) =>
+    secureHtmlPage(context, (nonce) => publicStatsPage(nonce)),
+  );
 
   app.get("/v1/reports/:id", (context) => {
     const parsedId = routeIdSchema.safeParse(context.req.param("id"));
@@ -380,13 +451,16 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       severity: report.severity,
       createdAt: report.createdAt,
       txHash: report.txHash,
-      txUrl: report.txHash ? `${config.explorerUrl}/tx/${report.txHash}` : null,
+      demoData: report.demoData,
+      txUrl: report.txHash
+        ? `${report.demoData ? sepoliaExplorerUrl : config.explorerUrl}/tx/${report.txHash}`
+        : null,
       payout: payoutRecord
         ? {
             ...payoutRecord,
             amount: formatUsdc(payoutRecord.amountUnits),
             txUrl: payoutRecord.txHash
-              ? `${config.explorerUrl}/tx/${payoutRecord.txHash}`
+              ? `${payoutRecord.demoData ? sepoliaExplorerUrl : config.explorerUrl}/tx/${payoutRecord.txHash}`
               : null,
           }
         : null,
@@ -399,14 +473,25 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       network: config.name,
       ...stats,
       totalPaid: formatUsdc(stats.totalPaid),
-      transactions: stats.transactionHashes.map((hash) => ({
-        hash,
-        url: `${config.explorerUrl}/tx/${hash}`,
+      demoData: stats.demoReports > 0 || stats.demoPayouts > 0,
+      transactions: ledger.reportFeeTransactions().map(({ txHash, demoData }) => ({
+        hash: txHash,
+        demoData,
+        url: `${demoData ? sepoliaExplorerUrl : config.explorerUrl}/tx/${txHash}`,
       })),
       payoutTransactions: ledger.payoutTransactions().map((payoutTx) => ({
         ...payoutTx,
         amount: formatUsdc(payoutTx.amountUnits),
-        url: `${config.explorerUrl}/tx/${payoutTx.txHash}`,
+        url: `${payoutTx.demoData ? sepoliaExplorerUrl : config.explorerUrl}/tx/${payoutTx.txHash}`,
+      })),
+      demoScenarios: ledger.demoScenarioOutcomes().map((scenario) => ({
+        ...scenario,
+        feeTxUrl: scenario.feeTxHash
+          ? `${sepoliaExplorerUrl}/tx/${scenario.feeTxHash}`
+          : null,
+        payoutTxUrl: scenario.payoutTxHash
+          ? `${sepoliaExplorerUrl}/tx/${scenario.payoutTxHash}`
+          : null,
       })),
     });
   });

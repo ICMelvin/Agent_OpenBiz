@@ -20,12 +20,14 @@ export interface NewReportRecord {
   nullifier: string;
   freshness: "fresh" | "stale";
   createdAt: string;
+  demoData?: boolean;
 }
 
 export interface ReportRecord extends NewReportRecord {
   status: string;
   txHash: string | null;
   severity: Severity | null;
+  demoData: boolean;
 }
 
 export interface PayoutRecord {
@@ -40,6 +42,7 @@ export interface PayoutRecord {
   tagResult: string | null;
   reason: string | null;
   createdAt: string;
+  demoData: boolean;
 }
 
 export interface StartPayoutInput {
@@ -63,6 +66,27 @@ export interface LedgerEvent {
   txHash?: string;
   details?: Record<string, unknown>;
   occurredAt?: string;
+  demoData?: boolean;
+  demoKey?: string;
+}
+
+export interface DemoScenarioOutcome {
+  scenario: string;
+  outcome: string;
+  httpStatus: number;
+  feePaid: boolean;
+  reportId?: string;
+  feeTxHash?: string;
+  payoutTxHash?: string;
+}
+
+export interface DemoPayoutSeed {
+  reportId: string;
+  severity: Severity;
+  amountUnits: string;
+  txHash: string;
+  tagResult: string;
+  createdAt: string;
 }
 
 export class SqliteLedger implements HumanQuotaStore {
@@ -94,7 +118,8 @@ export class SqliteLedger implements HumanQuotaStore {
         status TEXT NOT NULL,
         created_at TEXT NOT NULL,
         tx_hash TEXT,
-        severity TEXT
+        severity TEXT,
+        demo_data INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS ledger_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -103,7 +128,9 @@ export class SqliteLedger implements HumanQuotaStore {
         decision TEXT NOT NULL,
         occurred_at TEXT NOT NULL,
         tx_hash TEXT,
-        details_json TEXT NOT NULL
+        details_json TEXT NOT NULL,
+        demo_data INTEGER NOT NULL DEFAULT 0,
+        demo_key TEXT
       );
       CREATE INDEX IF NOT EXISTS ledger_events_report_id ON ledger_events(report_id);
       CREATE TABLE IF NOT EXISTS human_quota_usage (
@@ -130,7 +157,8 @@ export class SqliteLedger implements HumanQuotaStore {
         tag_result TEXT,
         reason TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        demo_data INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS payouts_nullifier_status
         ON payouts(nullifier, status);
@@ -151,14 +179,38 @@ export class SqliteLedger implements HumanQuotaStore {
     if (!reportColumns.has("severity")) {
       this.database.exec("ALTER TABLE reports ADD COLUMN severity TEXT");
     }
+    if (!reportColumns.has("demo_data")) {
+      this.database.exec("ALTER TABLE reports ADD COLUMN demo_data INTEGER NOT NULL DEFAULT 0");
+    }
+
+    for (const table of ["ledger_events", "payouts"] as const) {
+      const columns = new Set(
+        this.database
+          .prepare<[], { name: string }>(`PRAGMA table_info(${table})`)
+          .all()
+          .map((column) => column.name),
+      );
+      if (!columns.has("demo_data")) {
+        this.database.exec(
+          `ALTER TABLE ${table} ADD COLUMN demo_data INTEGER NOT NULL DEFAULT 0`,
+        );
+      }
+      if (table === "ledger_events" && !columns.has("demo_key")) {
+        this.database.exec("ALTER TABLE ledger_events ADD COLUMN demo_key TEXT");
+      }
+    }
+    this.database.exec(
+      "CREATE UNIQUE INDEX IF NOT EXISTS ledger_events_demo_key ON ledger_events(demo_key)",
+    );
   }
 
   recordEvent(event: LedgerEvent): void {
     this.database
       .prepare(
         `INSERT INTO ledger_events
-          (report_id, stage, decision, occurred_at, tx_hash, details_json)
-         VALUES (@reportId, @stage, @decision, @occurredAt, @txHash, @detailsJson)`,
+          (report_id, stage, decision, occurred_at, tx_hash, details_json, demo_data, demo_key)
+         VALUES (@reportId, @stage, @decision, @occurredAt, @txHash, @detailsJson, @demoData, @demoKey)
+         ON CONFLICT(demo_key) DO NOTHING`,
       )
       .run({
         reportId: event.reportId ?? null,
@@ -167,6 +219,8 @@ export class SqliteLedger implements HumanQuotaStore {
         occurredAt: event.occurredAt ?? new Date().toISOString(),
         txHash: event.txHash ?? null,
         detailsJson: JSON.stringify(event.details ?? {}),
+        demoData: Number(event.demoData ?? false),
+        demoKey: event.demoKey ?? null,
       });
   }
 
@@ -178,15 +232,15 @@ export class SqliteLedger implements HumanQuotaStore {
             (id, normalized_hash, target_id, contract_address, title, description,
              category, proof_of_concept, poc_test, poc_result,
              agent_address, agent_id, nullifier, freshness,
-             status, created_at, tx_hash)
+             status, created_at, tx_hash, demo_data)
            VALUES
             (@id, @normalizedHash, @targetId, @contractAddress, @title, @description,
              @category, @proofOfConcept, @pocTest, @pocResult,
              @agentAddress, @agentId, @nullifier, @freshness,
-             'queued', @createdAt, NULL)
+             'queued', @createdAt, NULL, @demoData)
            ON CONFLICT(normalized_hash) DO NOTHING`,
         )
-        .run(report);
+        .run({ ...report, demoData: Number(report.demoData ?? false) });
 
       if (result.changes === 1) return { created: true, reportId: report.id };
 
@@ -253,13 +307,14 @@ export class SqliteLedger implements HumanQuotaStore {
             { amount: string | null }
           >(
             `SELECT SUM(CAST(amount_units AS INTEGER)) AS amount
-             FROM payouts WHERE nullifier = ? AND status IN ('pending', 'paid')`,
+             FROM payouts
+             WHERE nullifier = ? AND status IN ('pending', 'paid') AND demo_data = 0`,
           )
           .get(report.nullifier);
         const globalTotal = this.database
           .prepare<[], { amount: string | null }>(
             `SELECT SUM(CAST(amount_units AS INTEGER)) AS amount
-             FROM payouts WHERE status IN ('pending', 'paid')`,
+             FROM payouts WHERE status IN ('pending', 'paid') AND demo_data = 0`,
           )
           .get();
         if (BigInt(totals?.amount ?? "0") + input.amount > input.nullifierLifetimeCap) {
@@ -274,8 +329,8 @@ export class SqliteLedger implements HumanQuotaStore {
         .prepare(
           `INSERT INTO payouts
             (report_id, nullifier, recipient, severity, amount_units, status,
-             tx_hash, tag_verified, tag_result, reason, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)`,
+             tx_hash, tag_verified, tag_result, reason, created_at, updated_at, demo_data)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?, 0)`,
         )
         .run(
           input.reportId,
@@ -318,6 +373,71 @@ export class SqliteLedger implements HumanQuotaStore {
     finish();
   }
 
+  seedDemoPayout(input: DemoPayoutSeed): void {
+    const seed = this.database.transaction(() => {
+      const report = this.database
+        .prepare<
+          [string],
+          {
+            agentAddress: string;
+            demoData: number;
+            pocResult: string | null;
+            severity: Severity | null;
+          }
+        >(
+          `SELECT agent_address AS agentAddress, demo_data AS demoData,
+                  poc_result AS pocResult, severity
+           FROM reports WHERE id = ?`,
+        )
+        .get(input.reportId);
+      if (!report?.demoData) {
+        throw new Error(`Demo report ${input.reportId} is missing or not marked as demo data.`);
+      }
+      if (report.pocResult !== "passed" || report.severity !== input.severity) {
+        throw new Error(`Demo report ${input.reportId} is not eligible for its seeded payout.`);
+      }
+
+      const now = input.createdAt;
+      this.database
+        .prepare(
+          `INSERT INTO payouts
+            (report_id, nullifier, recipient, severity, amount_units, status,
+             tx_hash, tag_verified, tag_result, reason, created_at, updated_at, demo_data)
+           SELECT id, nullifier, agent_address, ?, ?, 'paid', ?, 1, ?, NULL, ?, ?, 1
+           FROM reports WHERE id = ?
+           ON CONFLICT(report_id) DO NOTHING`,
+        )
+        .run(
+          input.severity,
+          input.amountUnits,
+          input.txHash,
+          input.tagResult,
+          now,
+          now,
+          input.reportId,
+        );
+
+      const payout = this.getPayout(input.reportId);
+      if (
+        !payout ||
+        !payout.demoData ||
+        payout.status !== "paid" ||
+        payout.severity !== input.severity ||
+        payout.amountUnits !== input.amountUnits ||
+        payout.txHash !== input.txHash ||
+        payout.recipient.toLowerCase() !== report.agentAddress.toLowerCase() ||
+        payout.tagVerified !== true
+      ) {
+        throw new Error(`Seeded demo payout ${input.reportId} conflicts with existing ledger data.`);
+      }
+
+      this.database
+        .prepare("UPDATE reports SET status = 'paid_out' WHERE id = ? AND demo_data = 1")
+        .run(input.reportId);
+    });
+    seed();
+  }
+
   failPayout(
     reportId: string,
     reason: string,
@@ -354,16 +474,26 @@ export class SqliteLedger implements HumanQuotaStore {
 
   getPayout(reportId: string): PayoutRecord | undefined {
     const row = this.database
-      .prepare<[string], Omit<PayoutRecord, "tagVerified"> & { tagVerified: number | null }>(
+      .prepare<
+        [string],
+        Omit<PayoutRecord, "tagVerified" | "demoData"> & {
+          tagVerified: number | null;
+          demoData: number;
+        }
+      >(
         `SELECT report_id AS reportId, nullifier, recipient, severity,
                 amount_units AS amountUnits, status, tx_hash AS txHash,
                 tag_verified AS tagVerified, tag_result AS tagResult, reason,
-                created_at AS createdAt
+                created_at AS createdAt, demo_data AS demoData
          FROM payouts WHERE report_id = ?`,
       )
       .get(reportId);
     if (!row) return undefined;
-    return { ...row, tagVerified: row.tagVerified === null ? null : row.tagVerified === 1 };
+    return {
+      ...row,
+      tagVerified: row.tagVerified === null ? null : row.tagVerified === 1,
+      demoData: row.demoData === 1,
+    };
   }
 
   payoutTransactions(): Array<{
@@ -372,8 +502,9 @@ export class SqliteLedger implements HumanQuotaStore {
     amountUnits: string;
     recipient: string;
     severity: Severity;
+    demoData: boolean;
   }> {
-    return this.database
+    const rows = this.database
       .prepare<
         [],
         {
@@ -382,14 +513,37 @@ export class SqliteLedger implements HumanQuotaStore {
           amountUnits: string;
           recipient: string;
           severity: Severity;
+          demoData: number;
         }
       >(
         `SELECT report_id AS reportId, tx_hash AS txHash,
-                amount_units AS amountUnits, recipient, severity
+                amount_units AS amountUnits, recipient, severity,
+                demo_data AS demoData
          FROM payouts WHERE status = 'paid' AND tx_hash IS NOT NULL
          ORDER BY created_at`,
       )
       .all();
+    return rows.map((row) => ({ ...row, demoData: row.demoData === 1 }));
+  }
+
+  reportFeeTransactions(): Array<{ txHash: string; demoData: boolean }> {
+    return this.database
+      .prepare<[], { txHash: string; demoData: number }>(
+        `SELECT tx_hash AS txHash, demo_data AS demoData FROM reports
+         WHERE tx_hash IS NOT NULL ORDER BY created_at`,
+      )
+      .all()
+      .map((row) => ({ ...row, demoData: row.demoData === 1 }));
+  }
+
+  demoScenarioOutcomes(): DemoScenarioOutcome[] {
+    return this.database
+      .prepare<[], { detailsJson: string }>(
+        `SELECT details_json AS detailsJson FROM ledger_events
+         WHERE stage = 'demo_scenario' AND demo_data = 1 ORDER BY id`,
+      )
+      .all()
+      .map((row) => JSON.parse(row.detailsJson) as DemoScenarioOutcome);
   }
 
   markReportPaymentFailed(reportId: string | undefined, details: Record<string, unknown>): void {
@@ -408,17 +562,19 @@ export class SqliteLedger implements HumanQuotaStore {
 
   getReport(id: string): ReportRecord | undefined {
     const row = this.database
-      .prepare<[string], ReportRecord>(
+      .prepare<[string], Omit<ReportRecord, "demoData"> & { demoData: number }>(
         `SELECT id, normalized_hash AS normalizedHash, target_id AS targetId,
                 contract_address AS contractAddress, category, title, description,
                 proof_of_concept AS proofOfConcept, poc_test AS pocTest,
                 poc_result AS pocResult, agent_address AS agentAddress,
                 agent_id AS agentId, nullifier, freshness, status,
-                created_at AS createdAt, tx_hash AS txHash, severity
+                created_at AS createdAt, tx_hash AS txHash, severity,
+                demo_data AS demoData
          FROM reports WHERE id = ?`,
       )
       .get(id);
-    return row;
+    if (!row) return undefined;
+    return { ...row, demoData: row.demoData === 1 };
   }
 
   findReportIdByHash(normalizedHash: string): string | undefined {
@@ -433,6 +589,8 @@ export class SqliteLedger implements HumanQuotaStore {
     payouts: number;
     totalPaid: string;
     transactionHashes: string[];
+    demoReports: number;
+    demoPayouts: number;
   } {
     const row = this.database
       .prepare<[], {
@@ -440,6 +598,8 @@ export class SqliteLedger implements HumanQuotaStore {
         reports: number;
         payouts: number | null;
         totalPaid: number | null;
+        demoReports: number;
+        demoPayouts: number;
       }>(
         `SELECT
          (
@@ -456,7 +616,10 @@ export class SqliteLedger implements HumanQuotaStore {
            COUNT(*) AS reports,
            (SELECT COUNT(*) FROM payouts WHERE status = 'paid') AS payouts,
            (SELECT SUM(CAST(amount_units AS INTEGER)) FROM payouts WHERE status = 'paid')
-             AS totalPaid
+             AS totalPaid,
+           (SELECT COUNT(*) FROM reports WHERE demo_data = 1) AS demoReports,
+           (SELECT COUNT(*) FROM payouts WHERE status = 'paid' AND demo_data = 1)
+             AS demoPayouts
          FROM reports`,
       )
       .get();
@@ -473,6 +636,8 @@ export class SqliteLedger implements HumanQuotaStore {
       payouts: row?.payouts ?? 0,
       totalPaid: (row?.totalPaid ?? 0).toString(),
       transactionHashes,
+      demoReports: row?.demoReports ?? 0,
+      demoPayouts: row?.demoPayouts ?? 0,
     };
   }
 

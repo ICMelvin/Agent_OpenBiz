@@ -51,9 +51,39 @@ polls its public status, and prints any payout transaction and tag result.
 `NETWORK=mainnet` selects `HUNTER_AGENT_PRIVATE_KEY`; `NETWORK=sepolia` selects
 `HUNTER_TESTNET_PRIVATE_KEY`.
 
-The desk serves a public, self-contained `GET /` statistics page. It loads
-`GET /v1/stats` and shows verified agents seen, reports, payout count, total
-USDC paid, and explorer links for payout transactions on the active network.
+The desk serves a public landing page at `GET /` and keeps the detailed
+statistics page at `GET /stats`. The landing page loads `GET /v1/stats` and
+shows verified agents seen, reports, payout count, total USDC paid, and
+network-specific explorer links. Seeded historical Sepolia rows are labeled
+as demo data and always link to the Sepolia explorer. Both pages use a
+nonce-based Content-Security-Policy and no external page assets.
+
+Set `PUBLIC_REPO_URL`, `DESK_ERC8004_URL` (the full 8004scan agent profile
+URL), and `PROJECT_CONTACT_URL` to configure the public links. The repository
+link defaults to this source repository; the agent and contact links show a
+configuration placeholder until supplied.
+
+The SQLite path is relative to each process's working directory. With
+`DATABASE_PATH=./data/desk.sqlite`, the desk command runs from `apps/desk` and
+uses `apps/desk/data/desk.sqlite`; `pnpm demo` runs from the repository root
+and otherwise uses `data/desk.sqlite`. Set `DEMO_DB_PATH` to make the demo and
+seed script use the same file as the desk. For the default desk database, run
+the commands below from the repository root:
+
+```sh
+DEMO_DB_PATH=apps/desk/data/desk.sqlite corepack pnpm seed:sepolia-demo
+xdg-open http://localhost:3000/
+```
+
+This dev-only seeder writes the already-recorded Sepolia fee, payout, and
+three scenario outcomes to SQLite; it sends no transactions and refuses
+`NETWORK=mainnet`. The second command opens the refreshed stats page (use
+Ctrl+R if it is already open). To point the demo itself at the desk database,
+set the same override:
+
+```sh
+DEMO_DB_PATH=apps/desk/data/desk.sqlite corepack pnpm demo
+```
 
 ## Three-scenario demo
 
@@ -91,7 +121,7 @@ Hunter ── Self-signed request ──▶ Self verifier ──▶ nullifier qu
                                                    ▼
                                           tagged USDC payout
                                                    │
-                                   SQLite ledger ──┴──▶ /v1/stats and /
+                                   SQLite ledger ──┴──▶ /v1/stats, /, /stats
 ```
 
 ## Gateway usage
@@ -116,14 +146,15 @@ for package usage and tagged wallet requirements.
 
 ## Real vs mocked
 
-- **Real:** Self request signatures, x402 USDC settlement, the sandboxed
-  Foundry run, severity calculation from the immutable trusted harness, payout
-  via `sendTagged()`, and `verifyTx` tag verification.
-- **Mocked:** Only the in-process Self identity decision in the explicitly
-  enabled Sepolia demo. It is forbidden on mainnet.
+- **Real when executed:** The normal desk uses the Self Agent ID SDK verifier,
+  Celo x402 facilitator, isolated Docker/Foundry sandbox, tagged USDC payout
+  path, and `verifyTx` tag verification on the selected network.
+- **Mocked:** The local three-scenario Sepolia demo uses an in-process mock
+  Self identity decision because Sepolia uses mock passports. It does not
+  validate a real passport or on-chain Self proof and is forbidden on mainnet.
 - **Not payout-eligible:** A passing PoC outside the exact hash-pinned seeded
-  PoCs has no trusted impact measurement, so it receives no automatic payout
-  and requires human review and additional harness coverage.
+  PoCs has no trusted impact measurement, receives no automatic payout, and
+  requires human review and additional harness coverage.
 
 The attribution tag is added to desk wallet payouts; the hosted x402
 facilitator does not currently tag its own settlement transactions. Severity

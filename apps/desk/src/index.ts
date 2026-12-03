@@ -1,5 +1,6 @@
 import "./load-root-env.js";
 import { serve } from "@hono/node-server";
+import { getNetworkConfig } from "@bountygate/gateway";
 import { createDeskApp } from "./app.js";
 
 const portValue = process.env.PORT ?? "3000";
@@ -9,4 +10,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65_535) {
 }
 
 const { app } = createDeskApp();
-serve({ fetch: app.fetch, port });
+const network = getNetworkConfig().name;
+serve({ fetch: app.fetch, port }, (info) => {
+  console.log(`Desk listening on http://localhost:${info.port} (NETWORK=${network})`);
+});

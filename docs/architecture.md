@@ -72,10 +72,24 @@ restrict payment to the configured report fee, the configured Celo network,
 and the configured USDC token. The hunter polls the report endpoint and prints
 the payout transaction and stored tag-verification result.
 
-The desk's `/` page is static inline HTML, CSS, and JavaScript with no external
-assets. It fetches `/v1/stats`, which includes the active network and payout
-explorer URLs. Verified-agent counts include successful Self verifications
+The desk's `/` landing page and `/stats` statistics page use inline HTML, CSS,
+and JavaScript with no external assets. Both responses use a per-response
+nonce-based Content-Security-Policy. The landing page fetches `/v1/stats`,
+which includes the active network and payout and report-fee explorer URLs. It
+also shows recorded demo scenario outcomes. API values are rendered with DOM
+text nodes rather than HTML parsing. Seeded Sepolia records are marked as demo
+data and link to the Sepolia explorer even if the desk is configured for
+another network. Verified-agent counts include successful Self verifications
 even when quota rejects that request before a report is created.
+
+`SqliteLedger` resolves a relative `DATABASE_PATH` from the process working
+directory. The filtered desk command runs from `apps/desk`, while `pnpm demo`
+and the demo seeder run from the repository root. Set `DEMO_DB_PATH` on the
+demo or seed command to point them at the same database file as the desk.
+`scripts/seed-sepolia-demo.ts` restores the already-recorded Sepolia fee,
+payout, and three scenario outcomes without making network requests; it
+refuses mainnet, is repeatable, and marks every inserted ledger row as demo
+data. Demo payouts are excluded from live payout-budget calculations.
 
 `scripts/demo.ts` runs in-process against the desk, with a one-report demo quota
 and deterministic manager routing. Its mock verifier is explicit opt-in,
