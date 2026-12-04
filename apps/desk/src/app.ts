@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { isIP } from "node:net";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { bodyLimit } from "hono/body-limit";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
@@ -29,6 +30,60 @@ const quotaWindowMs = 86_400_000;
 const freshDailyLimit = 10;
 const staleDailyLimit = 1;
 const defaultRepositoryUrl = "https://github.com/ICMelvin/Agent_OpenBiz";
+const defaultMainnetSafetyCaps = {
+  MAINNET_MAX_PAYOUT_USDC: 500_000n,
+  MAINNET_TOTAL_BUDGET_USDC: 10_000_000n,
+  PAYOUT_NULLIFIER_LIFETIME_CAP_USDC: 1_000_000n,
+  PAYOUT_GLOBAL_BUDGET_CAP_USDC: 10_000_000n,
+} as const;
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  return (
+    address === "127.0.0.1" ||
+    address === "::1" ||
+    address === "::ffff:127.0.0.1"
+  );
+}
+
+function requestClientAddress(context: Context<SelfGateEnvironment>): string {
+  const connectionEnvironment = context.env;
+  if (
+    typeof connectionEnvironment !== "object" ||
+    connectionEnvironment === null ||
+    (!("incoming" in connectionEnvironment) && !("server" in connectionEnvironment))
+  ) {
+    return "unknown";
+  }
+
+  const peerAddress = getConnInfo(context).remote.address;
+  if (!isLoopbackAddress(peerAddress)) return peerAddress ?? "unknown";
+
+  const forwardedAddress = context.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  return forwardedAddress && isIP(forwardedAddress)
+    ? forwardedAddress
+    : peerAddress ?? "unknown";
+}
+
+function assertMainnetSafetyCaps(
+  payoutConfig: ReturnType<typeof getPayoutConfig>,
+  environment: NodeJS.ProcessEnv,
+): void {
+  const actualCaps = {
+    MAINNET_MAX_PAYOUT_USDC: payoutConfig.maximumPerPayout,
+    MAINNET_TOTAL_BUDGET_USDC: payoutConfig.mainnetTotalBudget,
+    PAYOUT_NULLIFIER_LIFETIME_CAP_USDC: payoutConfig.nullifierLifetimeCap,
+    PAYOUT_GLOBAL_BUDGET_CAP_USDC: payoutConfig.globalBudgetCap,
+  };
+
+  for (const [name, defaultValue] of Object.entries(defaultMainnetSafetyCaps)) {
+    if (!environment[name]?.trim()) {
+      throw new Error(`${name} must be explicitly configured when NETWORK=mainnet.`);
+    }
+    if (actualCaps[name as keyof typeof actualCaps] === defaultValue) {
+      throw new Error(`${name} must be changed from its default when NETWORK=mainnet.`);
+    }
+  }
+}
 
 function publicHttpsUrl(environmentName: string, fallback: string | null = null): string | null {
   const value = process.env[environmentName]?.trim();
@@ -91,7 +146,7 @@ function requestRateLimit(
 
   return async (context, next) => {
     const now = Date.now();
-    const address = getConnInfo(context).remote.address ?? "unknown";
+    const address = requestClientAddress(context);
     for (const [key, window] of windows) {
       if (window.resetAt <= now) windows.delete(key);
     }
@@ -128,9 +183,17 @@ export interface DeskAppOptions {
 
 export function createDeskApp(options: DeskAppOptions = {}) {
   const config = getNetworkConfig();
+  if (config.name === "mainnet" && process.env.DEMO_MOCK_SELF === "1") {
+    throw new Error("DEMO_MOCK_SELF must not be enabled when NETWORK=mainnet.");
+  }
   const sepoliaExplorerUrl = getNetworkConfig("sepolia").explorerUrl;
   const payoutConfig = getPayoutConfig(process.env, config.name);
+  if (config.name === "mainnet") assertMainnetSafetyCaps(payoutConfig, process.env);
   const ledger = options.ledger ?? new SqliteLedger();
+  if (config.name === "mainnet" && ledger.hasDemoData()) {
+    if (!options.ledger) ledger.close();
+    throw new Error("The mainnet database must not contain rows marked as demo data.");
+  }
   const verifier = options.verifier ?? createSelfAgentVerifier();
   const paymentMiddleware = options.paymentMiddleware ?? createX402SellerMiddleware();
   const payout =
@@ -156,6 +219,13 @@ export function createDeskApp(options: DeskAppOptions = {}) {
   const app = new Hono<SelfGateEnvironment>();
 
   app.use("*", async (context, next) => {
+    context.header("X-Content-Type-Options", "nosniff");
+    context.header("X-Frame-Options", "DENY");
+    context.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    context.header("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    await next();
+  });
+  app.use("*", async (context, next) => {
     await next();
     if (context.res.status === 413) {
       ledger.recordEvent({ stage: "request_validation", decision: "body_too_large" });
@@ -168,6 +238,8 @@ export function createDeskApp(options: DeskAppOptions = {}) {
       ledger.recordEvent({ stage: "request_rate_limit", decision: "rejected" }),
     ),
   );
+
+  app.get("/healthz", (context) => context.json({ network: config.name }));
 
   app.post(
     "/v1/reports",

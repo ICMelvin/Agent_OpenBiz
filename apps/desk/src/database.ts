@@ -641,6 +641,22 @@ export class SqliteLedger implements HumanQuotaStore {
     };
   }
 
+  hasDemoData(): boolean {
+    const row = this.database
+      .prepare<
+        [],
+        { hasDemoData: number }
+      >(
+        `SELECT
+           EXISTS(SELECT 1 FROM reports WHERE demo_data = 1)
+           OR EXISTS(SELECT 1 FROM payouts WHERE demo_data = 1)
+           OR EXISTS(SELECT 1 FROM ledger_events WHERE demo_data = 1)
+           AS hasDemoData`,
+      )
+      .get();
+    return row?.hasDemoData === 1;
+  }
+
   async reserve(input: QuotaReservation): Promise<boolean> {
     const reserve = this.database.transaction(() => {
       const periodStart = Math.floor(input.now / input.windowMs) * input.windowMs;

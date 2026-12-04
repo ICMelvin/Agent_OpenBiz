@@ -1,0 +1,14 @@
+{
+  "type": "https://eips.ethereum.org/EIPS/eip-8004#registration-v1",
+  "name": "BountyGate Desk",
+  "description": "Self-gated bug-bounty desk for smart contracts on Celo. Human-verified agents submit PoCs, pay an x402 fee, and earn tagged USDC when a sandboxed PoC confirms impact.",
+  "services": [
+    {
+      "name": "web",
+      "endpoint": "https://github.com/ICMelvin/Agent_OpenBiz"
+    }
+  ],
+  "x402Support": true,
+  "active": true,
+  "supportedTrust": ["reputation"]
+}

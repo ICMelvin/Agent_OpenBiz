@@ -1,0 +1,26 @@
+[Unit]
+Description=BountyGate desk
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=bountygate
+Group=bountygate
+SupplementaryGroups=docker
+WorkingDirectory=/opt/bountygate/app
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/bountygate/desk.env
+ExecStart=/usr/bin/node /opt/bountygate/app/node_modules/.bin/tsx apps/desk/src/index.ts
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/bountygate
+
+[Install]
+WantedBy=multi-user.target

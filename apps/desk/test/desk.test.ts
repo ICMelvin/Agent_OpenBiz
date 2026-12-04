@@ -13,12 +13,45 @@ const report = {
 };
 
 const ledgers: SqliteLedger[] = [];
+const startupEnvironmentKeys = [
+  "NETWORK",
+  "DEMO_MOCK_SELF",
+  "MAINNET_MAX_PAYOUT_USDC",
+  "MAINNET_TOTAL_BUDGET_USDC",
+  "PAYOUT_NULLIFIER_LIFETIME_CAP_USDC",
+  "PAYOUT_GLOBAL_BUDGET_CAP_USDC",
+] as const;
 
 function createLedger(): SqliteLedger {
   const ledger = new SqliteLedger(":memory:");
   ledgers.push(ledger);
   return ledger;
 }
+
+function withEnvironment(values: Record<string, string | undefined>, action: () => void): void {
+  const original = new Map(startupEnvironmentKeys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of startupEnvironmentKeys) {
+      const value = values[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    action();
+  } finally {
+    for (const key of startupEnvironmentKeys) {
+      const value = original.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+const safeMainnetCaps = {
+  MAINNET_MAX_PAYOUT_USDC: "1",
+  MAINNET_TOTAL_BUDGET_USDC: "20",
+  PAYOUT_NULLIFIER_LIFETIME_CAP_USDC: "2",
+  PAYOUT_GLOBAL_BUDGET_CAP_USDC: "20",
+};
 
 afterEach(() => {
   while (ledgers.length > 0) ledgers.pop()?.close();
@@ -141,22 +174,94 @@ describe("desk report triage", () => {
   });
 
   it("refuses to create the desk on mainnet unless explicit payout caps are configured", () => {
-    const keys = ["NETWORK", "MAINNET_MAX_PAYOUT_USDC", "MAINNET_TOTAL_BUDGET_USDC"] as const;
-    const original = new Map(keys.map((key) => [key, process.env[key]]));
-    try {
-      process.env.NETWORK = "mainnet";
-      delete process.env.MAINNET_MAX_PAYOUT_USDC;
-      delete process.env.MAINNET_TOTAL_BUDGET_USDC;
-
+    withEnvironment({ NETWORK: "mainnet" }, () => {
       expect(() => createDeskApp()).toThrow(
         "MAINNET_MAX_PAYOUT_USDC is required when NETWORK=mainnet.",
       );
-    } finally {
-      for (const key of keys) {
-        const value = original.get(key);
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-    }
+    });
+  });
+
+  it("refuses mainnet startup when any safety cap is left at its default", () => {
+    withEnvironment(
+      {
+        NETWORK: "mainnet",
+        ...safeMainnetCaps,
+        PAYOUT_GLOBAL_BUDGET_CAP_USDC: "10.00",
+      },
+      () => expect(() => createDeskApp()).toThrow(
+        "PAYOUT_GLOBAL_BUDGET_CAP_USDC must be changed from its default when NETWORK=mainnet.",
+      ),
+    );
+  });
+
+  it("requires the general lifetime cap to be explicitly configured on mainnet", () => {
+    withEnvironment(
+      {
+        NETWORK: "mainnet",
+        MAINNET_MAX_PAYOUT_USDC: "1",
+        MAINNET_TOTAL_BUDGET_USDC: "20",
+        PAYOUT_GLOBAL_BUDGET_CAP_USDC: "20",
+      },
+      () => expect(() => createDeskApp()).toThrow(
+        "PAYOUT_NULLIFIER_LIFETIME_CAP_USDC must be explicitly configured when NETWORK=mainnet.",
+      ),
+    );
+  });
+
+  it("refuses mainnet startup when the development mock verifier is enabled", () => {
+    withEnvironment(
+      { NETWORK: "mainnet", DEMO_MOCK_SELF: "1", ...safeMainnetCaps },
+      () => expect(() => createDeskApp()).toThrow(
+        "DEMO_MOCK_SELF must not be enabled when NETWORK=mainnet.",
+      ),
+    );
+  });
+
+  it("refuses mainnet startup when the ledger contains demo data", () => {
+    const ledger = createLedger();
+    ledger.recordEvent({ stage: "demo", decision: "seeded", demoData: true });
+
+    withEnvironment(
+      { NETWORK: "mainnet", DEMO_MOCK_SELF: "0", ...safeMainnetCaps },
+      () => expect(() => createDeskApp({ ledger })).toThrow(
+        "The mainnet database must not contain rows marked as demo data.",
+      ),
+    );
+  });
+
+  it("serves a minimal health response containing only the active network", async () => {
+    const ledger = createLedger();
+    let response: Response | undefined;
+    await withEnvironmentAsync({ NETWORK: "sepolia" }, async () => {
+      response = await createDeskApp({
+        ledger,
+        paymentMiddleware: async (_context, next) => next(),
+      }).app.request("/healthz");
+    });
+
+    expect(response?.status).toBe(200);
+    await expect(response?.json()).resolves.toEqual({ network: "sepolia" });
+    expect(response?.headers.get("x-content-type-options")).toBe("nosniff");
   });
 });
+
+async function withEnvironmentAsync(
+  values: Record<string, string | undefined>,
+  action: () => Promise<void>,
+): Promise<void> {
+  const original = new Map(startupEnvironmentKeys.map((key) => [key, process.env[key]]));
+  try {
+    for (const key of startupEnvironmentKeys) {
+      const value = values[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await action();
+  } finally {
+    for (const key of startupEnvironmentKeys) {
+      const value = original.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
